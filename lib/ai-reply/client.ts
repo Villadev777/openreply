@@ -1,0 +1,142 @@
+import { createHmac } from "node:crypto";
+
+/**
+ * Client for the per-account n8n agent that writes campaign replies.
+ *
+ * Contract: OpenReply POSTs an AiReplyRequest signed with the account's secret.
+ * The agent answers { dm?, publicReply?, skip?, reason? }. Anything unexpected
+ * (timeout, non-2xx, bad JSON, over-long text) becomes a "fallback" result, so
+ * the caller sends the campaign's fixed text. This module never throws.
+ */
+
+export const AI_LIMITS = {
+  dm: 1000,
+  publicReply: 300,
+  reason: 500,
+  error: 500,
+  timeoutMs: 10_000,
+} as const;
+
+export type AiReplyRequest = {
+  event: "comment";
+  /** Set by "Test connection": the agent should answer normally; nothing is sent to Instagram. */
+  test?: true;
+  campaign: {
+    id: string;
+    name: string;
+    goal: string | null;
+    dmMessage: string;
+    publicReplyMessages: string[];
+  };
+  comment: { id: string; text: string; matchedKeyword: string | null };
+  commenter: { id: string; username: string | null };
+  post: { id: string | null; url: string | null };
+  account: { instagramId: string; username: string };
+  hasLinks: boolean;
+};
+
+export type AiReplyResult =
+  | { kind: "used"; dm: string | null; publicReply: string | null }
+  | { kind: "skip"; reason: string | null }
+  | { kind: "fallback"; error: string };
+
+type FetchImpl = (url: string, init: RequestInit) => Promise<Response>;
+
+export function signBody(body: string, secret: string): string {
+  return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+}
+
+export function isValidAgentUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function fallback(error: string): AiReplyResult {
+  return { kind: "fallback", error: error.slice(0, AI_LIMITS.error) };
+}
+
+/** Optional text: absent → null; present must be a string within the limit. */
+function readText(
+  value: unknown,
+  field: string,
+  limit: number
+): { ok: true; text: string | null } | { ok: false; error: string } {
+  if (value === undefined || value === null) return { ok: true, text: null };
+  if (typeof value !== "string") return { ok: false, error: `${field} is not a string` };
+  const text = value.trim();
+  if (text.length > limit) return { ok: false, error: `${field} is longer than ${limit} characters` };
+  return { ok: true, text: text || null };
+}
+
+export function parseAiReply(raw: unknown): AiReplyResult {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return fallback("agent response is not a JSON object");
+  }
+  const body = raw as Record<string, unknown>;
+
+  if (body.skip === true) {
+    const reason = typeof body.reason === "string" ? body.reason.trim().slice(0, AI_LIMITS.reason) : "";
+    return { kind: "skip", reason: reason || null };
+  }
+
+  const dm = readText(body.dm, "dm", AI_LIMITS.dm);
+  if (!dm.ok) return fallback(dm.error);
+  const publicReply = readText(body.publicReply, "publicReply", AI_LIMITS.publicReply);
+  if (!publicReply.ok) return fallback(publicReply.error);
+
+  if (dm.text === null && publicReply.text === null) {
+    return fallback("agent returned no dm or publicReply");
+  }
+  return { kind: "used", dm: dm.text, publicReply: publicReply.text };
+}
+
+export async function requestAiReply({
+  url,
+  secret,
+  payload,
+  timeoutMs = AI_LIMITS.timeoutMs,
+  fetchImpl = fetch,
+}: {
+  url: string;
+  secret: string;
+  payload: AiReplyRequest;
+  timeoutMs?: number;
+  fetchImpl?: FetchImpl;
+}): Promise<AiReplyResult> {
+  if (!isValidAgentUrl(url)) return fallback("agent URL must be https");
+
+  const body = JSON.stringify(payload);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-OpenReply-Signature": signBody(body, secret),
+        "X-OpenReply-Account": payload.account.instagramId,
+      },
+      body,
+      signal: controller.signal,
+      redirect: "error",
+    });
+    if (!response.ok) return fallback(`agent answered HTTP ${response.status}`);
+
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      return fallback("agent response is not valid JSON");
+    }
+    return parseAiReply(json);
+  } catch (error) {
+    if (controller.signal.aborted) return fallback(`agent timed out after ${timeoutMs} ms`);
+    return fallback(`agent request failed: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    clearTimeout(timer);
+  }
+}
