@@ -93,3 +93,33 @@ describe("PATCH /api/automations", () => {
     expect(mockPrisma.instagramAccount.findFirst).not.toHaveBeenCalled();
   });
 });
+
+describe("PATCH /api/automations AI reply fields", () => {
+  it("saves the AI toggle and a per-campaign https override", async () => {
+    const response = await PATCH(
+      patchRequest({ aiReplyEnabled: true, aiWebhookUrlOverride: "https://n8n.example.com/webhook/x" })
+    );
+    expect(response.status).toBe(200);
+    expect(mockPrisma.automation.update).toHaveBeenCalledWith({
+      where: { id: "automation_123" },
+      data: expect.objectContaining({
+        aiReplyEnabled: true,
+        aiWebhookUrlOverride: "https://n8n.example.com/webhook/x",
+      }),
+    });
+  });
+
+  it("rejects a non-https override", async () => {
+    const response = await PATCH(patchRequest({ aiReplyEnabled: true, aiWebhookUrlOverride: "http://n8n.example.com/w" }));
+    expect(response.status).toBe(400);
+    expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+  });
+
+  it("clears the override when AI replies are turned off", async () => {
+    await PATCH(patchRequest({ aiReplyEnabled: false, aiWebhookUrlOverride: "https://n8n.example.com/w" }));
+    expect(mockPrisma.automation.update.mock.calls[0][0].data).toMatchObject({
+      aiReplyEnabled: false,
+      aiWebhookUrlOverride: null,
+    });
+  });
+});

@@ -24,6 +24,15 @@ import {
 // immediately), so never cache it at the route or CDN layer.
 export const dynamic = "force-dynamic";
 
+// Optional per-campaign n8n webhook. Always signed with the campaign account's secret.
+const aiWebhookUrlOverride = z
+  .string()
+  .max(2000)
+  .url()
+  .refine((url) => url.startsWith("https://"), "The n8n webhook URL must start with https://")
+  .optional()
+  .nullable();
+
 const createAutomationSchema = z
   .object({
     name: z.string().min(1).max(100),
@@ -69,6 +78,8 @@ const createAutomationSchema = z
     secondaryButtonLabel: z.string().max(20).optional().nullable(),
     isActive: z.boolean().optional().default(true),
     wholeWordMatch: z.boolean().optional().default(true),
+    aiReplyEnabled: z.boolean().optional().default(false),
+    aiWebhookUrlOverride,
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
@@ -117,6 +128,8 @@ const updateAutomationSchema = z.object({
   isActive: z.boolean().optional(),
   wholeWordMatch: z.boolean().optional(),
   reportShareEnabled: z.boolean().optional(),
+  aiReplyEnabled: z.boolean().optional(),
+  aiWebhookUrlOverride,
   // Empty string clears the tracked link; a URL updates/creates it; undefined
   // leaves it unchanged.
   trackedDestinationUrl: z
@@ -416,6 +429,8 @@ export async function POST(request: NextRequest) {
         : null,
       isActive: parsed.data.isActive,
       wholeWordMatch: parsed.data.wholeWordMatch,
+      aiReplyEnabled: parsed.data.aiReplyEnabled,
+      aiWebhookUrlOverride: parsed.data.aiReplyEnabled ? parsed.data.aiWebhookUrlOverride || null : null,
       workspaceId,
       instagramAccountId: instagramAccount.id,
       reportShareSlug: generateReportShareSlug(),
@@ -524,6 +539,7 @@ export async function PATCH(request: NextRequest) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
   }
+  if (automationData.aiReplyEnabled === false) automationData.aiWebhookUrlOverride = null;
   // Any-post / next-reel campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;

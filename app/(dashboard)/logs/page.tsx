@@ -18,6 +18,10 @@ interface DmLog {
   commentText: string;
   status: string;
   errorMessage: string | null;
+  aiStatus: "USED" | "FALLBACK" | "SKIPPED" | null;
+  aiDmText: string | null;
+  aiPublicReplyText: string | null;
+  aiError: string | null;
   createdAt: string;
   automation: { name: string; keywords: string[] };
   instagramAccount: { username: string };
@@ -38,6 +42,7 @@ const STATUS_FILTERS = [
   "SKIPPED_RATE_LIMIT",
   "SKIPPED_PLAN_LIMIT",
   "SKIPPED_DEDUP",
+  "SKIPPED_AI",
 ];
 
 export default function LogsPage() {
@@ -184,6 +189,23 @@ export default function LogsPage() {
                     </td>
                     <td className="px-4 py-4 sm:px-6">
                       <StatusBadge status={log.status} />
+                      {log.aiStatus === "USED" && (
+                        <details className="mt-1 text-xs text-muted">
+                          <summary className="cursor-pointer">{t("AI")}</summary>
+                          {log.aiDmText && <p className="mt-1 max-w-xs whitespace-pre-wrap">DM: {log.aiDmText}</p>}
+                          {log.aiPublicReplyText && (
+                            <p className="mt-1 max-w-xs whitespace-pre-wrap">{t("Public reply")}: {log.aiPublicReplyText}</p>
+                          )}
+                        </details>
+                      )}
+                      {log.aiStatus === "FALLBACK" && (
+                        <span className="mt-1 block max-w-xs text-xs text-warning">
+                          {t("Fallback text")}{log.aiError ? `: ${log.aiError}` : ""}
+                        </span>
+                      )}
+                      {log.aiStatus === "SKIPPED" && log.errorMessage && (
+                        <span className="mt-1 block max-w-xs text-xs text-muted">{log.errorMessage}</span>
+                      )}
                     </td>
                     <td className="px-4 py-4 text-muted whitespace-nowrap sm:px-6">
                       {new Date(log.createdAt).toLocaleString(locale, {

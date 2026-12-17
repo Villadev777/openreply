@@ -53,6 +53,8 @@ interface LoadedCampaign {
   publicReplyEnabled: boolean;
   publicReplyMessage: string | null;
   publicReplyMessages: string[];
+  aiReplyEnabled?: boolean;
+  aiWebhookUrlOverride?: string | null;
   isActive: boolean;
   instagramAccountId: string;
   trackedLinks?: { destinationUrl: string; label?: string | null }[];
@@ -110,20 +112,25 @@ function Radio({
 function Toggle({
   on,
   onToggle,
+  label,
 }: {
   on: boolean;
   onToggle: () => void;
+  label?: string;
 }) {
   return (
     <button
       type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
       onClick={onToggle}
-      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors motion-reduce:transition-none ${
         on ? "bg-accent" : "bg-zinc-300"
       }`}
     >
       <span
-        className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-transform ${
+        className={`absolute top-1 h-4 w-4 rounded-full bg-white transition-transform motion-reduce:transition-none ${
           on ? "left-6" : "left-1"
         }`}
       />
@@ -171,6 +178,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [openingDmButtonLabel, setOpeningDmButtonLabel] = useState("");
 
   const [dmMessage, setDmMessage] = useState("");
+  const [aiReplyEnabled, setAiReplyEnabled] = useState(false);
+  const [aiWebhookUrlOverride, setAiWebhookUrlOverride] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
   const [trackedDestinationUrl, setTrackedDestinationUrl] = useState("");
   const [linkButtonLabel, setLinkButtonLabel] = useState("Open link");
@@ -276,6 +285,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         setOpeningDmMessage(c.openingDmMessage ?? "");
         setOpeningDmButtonLabel(c.openingDmButtonLabel ?? "");
         setDmMessage(c.dmMessage);
+        setAiReplyEnabled(c.aiReplyEnabled ?? false);
+        setAiWebhookUrlOverride(c.aiWebhookUrlOverride ?? "");
         setLinkButtonLabel(c.linkButtonLabel ?? "Open link");
         setIsActive(c.isActive);
         const link = c.trackedLinks?.[0]?.destinationUrl ?? "";
@@ -397,6 +408,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
     if (matchMode === "specific" && keywords.length === 0)
       return setError(t("Add at least one keyword, or switch to any word."));
     if (!dmMessage.trim()) return setError(t("Add the DM with the link."));
+    if (aiReplyEnabled && aiWebhookUrlOverride.trim() && !aiWebhookUrlOverride.trim().startsWith("https://"))
+      return setError(t("The n8n webhook URL must start with https://"));
     if (openingDmEnabled && (!openingDmMessage.trim() || !openingDmButtonLabel.trim()))
       return setError(t("Your opening DM needs a message and a button label."));
 
@@ -414,6 +427,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       wholeWordMatch,
       dmTriggerEnabled,
       dmMessage,
+      aiReplyEnabled,
+      aiWebhookUrlOverride: aiReplyEnabled ? aiWebhookUrlOverride.trim() || null : null,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled ? openingDmMessage : null,
       openingDmButtonLabel: openingDmEnabled ? openingDmButtonLabel : null,
@@ -879,6 +894,39 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         </Section>
 
         <Section title={t("And then, they will get")}>
+          <div className="rounded-lg border border-border p-3 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <span className="text-sm text-foreground">{t("Dynamic reply with AI")}</span>
+                <p className="text-xs text-muted">
+                  {t("The account's n8n agent writes the DM and the public reply. The texts below are the fallback.")}
+                </p>
+              </div>
+              <Toggle
+                on={aiReplyEnabled}
+                label={t("Dynamic reply with AI")}
+                onToggle={() => setAiReplyEnabled(!aiReplyEnabled)}
+              />
+            </div>
+            {aiReplyEnabled && (
+              <div className="space-y-1.5 border-t border-border pt-2">
+                <label htmlFor="ai-webhook-override" className="text-xs font-medium text-foreground">
+                  {t("Webhook for this campaign (optional)")}
+                </label>
+                <input
+                  id="ai-webhook-override"
+                  type="url"
+                  value={aiWebhookUrlOverride}
+                  onChange={(e) => setAiWebhookUrlOverride(e.target.value)}
+                  placeholder="https://n8n.example.com/webhook/..."
+                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+                />
+                <p className="text-xs text-muted">
+                  {t("Leave empty to use the agent set for this account in Settings. It is signed with that account's secret.")}
+                </p>
+              </div>
+            )}
+          </div>
           <div className="rounded-lg border border-border p-3 space-y-2">
             <span className="text-sm text-foreground">{t("a DM with a link")}</span>
             <textarea
