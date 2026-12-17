@@ -46,12 +46,25 @@ export function signBody(body: string, secret: string): string {
   return `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 }
 
+/**
+ * The agent URL is typed by a workspace admin and called from our server, so
+ * keep it off obviously internal targets: IP literals, single-label Docker
+ * service names (openreply-db, n8n), localhost and private suffixes.
+ * ponytail: hostname check only; DNS that resolves a public name to a private
+ * IP still gets through. Resolve-and-pin before fetch if that matters.
+ */
 export function isValidAgentUrl(value: string): boolean {
+  let url: URL;
   try {
-    return new URL(value).protocol === "https:";
+    url = new URL(value);
   } catch {
     return false;
   }
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host.includes(".") || host.startsWith("[")) return false;
+  if (/^[\d.]+$/.test(host)) return false;
+  return !/(^|\.)(localhost|local|internal|lan|home\.arpa)$/.test(host);
 }
 
 function fallback(error: string): AiReplyResult {

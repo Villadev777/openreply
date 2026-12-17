@@ -173,6 +173,22 @@ describe("requestAiReply", () => {
 });
 
 describe("isValidAgentUrl", () => {
+  it.each([
+    "https://localhost/webhook",
+    "https://app.localhost/webhook",
+    "https://127.0.0.1/webhook",
+    "https://10.0.0.5/webhook",
+    "https://[::1]/webhook",
+    "https://169.254.169.254/latest",
+    "https://openreply-db:5432/",
+    "https://n8n/webhook/x",
+    "https://printer.local/x",
+    "https://metadata.google.internal/x",
+    "https://user:pass@n8n.example.com/x",
+  ])("rejects internal or credentialed target %s", (url) => {
+    expect(isValidAgentUrl(url)).toBe(false);
+  });
+
   it("accepts only absolute https URLs", () => {
     expect(isValidAgentUrl("https://n8n.brandora.space/webhook/abc")).toBe(true);
     expect(isValidAgentUrl("http://n8n.brandora.space/webhook/abc")).toBe(false);
