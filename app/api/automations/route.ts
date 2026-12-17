@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { isValidAgentUrl } from "@/lib/ai-reply/client";
 import { z } from "zod";
 import { getCurrentWorkspaceId } from "@/lib/auth";
 import { prisma } from "@/lib/db/client";
@@ -29,7 +30,7 @@ const aiWebhookUrlOverride = z
   .string()
   .max(2000)
   .url()
-  .refine((url) => url.startsWith("https://"), "The n8n webhook URL must start with https://")
+  .refine(isValidAgentUrl, "Use a public https:// n8n webhook URL")
   .optional()
   .nullable();
 

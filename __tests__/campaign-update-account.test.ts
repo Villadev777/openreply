@@ -123,3 +123,9 @@ describe("PATCH /api/automations AI reply fields", () => {
     });
   });
 });
+
+it("rejects a campaign override that points at an internal service", async () => {
+  const response = await PATCH(patchRequest({ aiReplyEnabled: true, aiWebhookUrlOverride: "https://openreply-db:5432/" }));
+  expect(response.status).toBe(400);
+  expect(mockPrisma.automation.update).not.toHaveBeenCalled();
+});
