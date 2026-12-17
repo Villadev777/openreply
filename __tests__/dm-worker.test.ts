@@ -2167,3 +2167,171 @@ it("retains the public reply claim if sending succeeded but its log write failed
   expect(sendCommentReply).toHaveBeenCalledTimes(1);
   expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
 });
+
+describe("DM Worker — AI replies from the account's n8n agent", () => {
+  const aiAccount = {
+    ...mockAutomation.instagramAccount,
+    username: "shop",
+    aiAgentEnabled: true,
+    aiAgentWebhookUrl: "https://n8n.example.com/webhook/client-a",
+    aiAgentSecret: "encrypted_secret",
+  };
+  const aiAutomation = {
+    ...mockAutomation,
+    name: "Guide",
+    goal: null,
+    postUrl: null,
+    aiReplyEnabled: true,
+    aiWebhookUrlOverride: null,
+    publicReplyEnabled: true,
+    publicReplyMessages: ["fixed public reply"],
+    instagramAccount: aiAccount,
+  };
+  const fetchMock = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    mockPrisma.automation.findMany.mockResolvedValue([aiAutomation]);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function agentAnswers(body: unknown) {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+    );
+  }
+
+  async function sentCommentReply() {
+    const { sendCommentReply } = await import("@/lib/meta/client");
+    return sendCommentReply as unknown as ReturnType<typeof vi.fn>;
+  }
+
+  it("sends the agent's DM and public reply, and stores them on the log", async () => {
+    agentAnswers({ dm: "Hola {username}, cuesta 20", publicReply: "Te escribi por DM" });
+
+    await getProcessor()(createMockJob());
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://n8n.example.com/webhook/client-a");
+    expect((init.headers as Record<string, string>)["X-OpenReply-Account"]).toBe("ig_456");
+    const sent = JSON.parse(init.body as string);
+    expect(sent.comment).toEqual({ id: "comment_555", text: "I want the LINK!", matchedKeyword: "LINK" });
+    expect(sent.commenter).toEqual({ id: "commenter_999", username: "commenter_user" });
+
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe("Hola commenter_user, cuesta 20");
+    expect((await sentCommentReply()).mock.calls[0]).toContain("Te escribi por DM");
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          aiStatus: "USED",
+          aiDmText: "Hola {username}, cuesta 20",
+          aiPublicReplyText: "Te escribi por DM",
+        }),
+      })
+    );
+  });
+
+  it("falls back to the fixed texts when the agent fails", async () => {
+    fetchMock.mockRejectedValue(new Error("ECONNREFUSED"));
+
+    await getProcessor()(createMockJob());
+
+    expect(mockSendPrivateReply.mock.calls[0][3]).toContain("Hey commenter_user!");
+    expect((await sentCommentReply()).mock.calls[0]).toContain("fixed public reply");
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ aiStatus: "FALLBACK", aiError: expect.stringContaining("ECONNREFUSED") }),
+      })
+    );
+  });
+
+  it("sends nothing when the agent says skip", async () => {
+    agentAnswers({ skip: true, reason: "spam" });
+
+    await getProcessor()(createMockJob());
+
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+    expect(mockSendPrivateReplyWithLinkButton).not.toHaveBeenCalled();
+    expect(await sentCommentReply()).not.toHaveBeenCalled();
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ status: "SKIPPED_AI", aiStatus: "SKIPPED", errorMessage: "spam" }),
+      })
+    );
+  });
+
+  it("reuses the stored text on a retry instead of calling the agent again", async () => {
+    mockPrisma.dmLog.findUnique.mockResolvedValue({
+      status: "FAILED",
+      attempts: 1,
+      aiStatus: "USED",
+      aiDmText: "Texto guardado",
+      aiPublicReplyText: null,
+      publicReplySentAt: new Date(),
+    });
+
+    await getProcessor()(createMockJob());
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe("Texto guardado");
+  });
+
+  it("does nothing more for a comment the agent already skipped", async () => {
+    mockPrisma.dmLog.findUnique.mockResolvedValue({ status: "SKIPPED_AI", attempts: 0, aiStatus: "SKIPPED" });
+
+    await getProcessor()(createMockJob());
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockSendPrivateReply).not.toHaveBeenCalled();
+  });
+
+  it("never calls an agent for campaigns without AI", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([{ ...aiAutomation, aiReplyEnabled: false }]);
+
+    await getProcessor()(createMockJob());
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockSendPrivateReply).toHaveBeenCalled();
+  });
+});
+
+describe("DM Worker — AI text on the button-tap reveal", () => {
+  it("reveals the link with the text the agent wrote for this commenter", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...mockAutomation, aiReplyEnabled: true, trackedLinks: [] });
+    mockPrisma.dmLog.findFirst.mockImplementation(async (args: { where?: { aiStatus?: string; status?: string } } = {}) =>
+      args.where?.aiStatus === "USED"
+        ? { aiDmText: "Hola {username}, aqui va lo que pediste" }
+        : args.where?.status === "SENT"
+          ? null
+          : { commenterName: "commenter_user" }
+    );
+
+    await getProcessor()(createMockPostbackJob());
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "commenter_999",
+      "Hola commenter_user, aqui va lo que pediste"
+    );
+  });
+
+  it("keeps the fixed text when the campaign has no AI", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([]);
+    mockPrisma.automation.findFirst.mockResolvedValue({ ...mockAutomation, aiReplyEnabled: false, trackedLinks: [] });
+
+    await getProcessor()(createMockPostbackJob());
+
+    expect(mockSendDirectMessage).toHaveBeenCalledWith(
+      META_AUTH,
+      "ig_456",
+      "commenter_999",
+      "Hey commenter_user! Here is the link: https://example.com"
+    );
+  });
+});

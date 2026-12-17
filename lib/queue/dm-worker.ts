@@ -64,6 +64,9 @@ import { TRACKED_LINK_ORDER } from "@/lib/tracking/link-order";
 import { hashRecipientId } from "@/lib/tracking/server";
 
 import { ZernioApiError } from "@/lib/zernio/client";
+import { decryptToken } from "@/lib/meta/oauth";
+import { requestAiReply, type AiReplyResult } from "@/lib/ai-reply/client";
+import { resolveAgent } from "@/lib/ai-reply/resolve";
 
 const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 
@@ -386,6 +389,77 @@ async function holdComment(
   return true;
 }
 
+type AiCapableAutomation = {
+  id: string;
+  name: string;
+  goal: string | null;
+  postUrl: string | null;
+  dmMessage: string;
+  publicReplyMessages: string[];
+  aiReplyEnabled: boolean;
+  aiWebhookUrlOverride: string | null;
+  trackedLinks: unknown[];
+  instagramAccount: {
+    instagramId: string;
+    username: string;
+    aiAgentEnabled: boolean;
+    aiAgentWebhookUrl: string | null;
+    aiAgentSecret: string | null;
+  };
+};
+
+/** null when the campaign has no AI agent; otherwise the agent's answer (never throws). */
+async function askAgentForCommentReply({
+  automation,
+  commentId,
+  commentText,
+  commenterId,
+  commenterName,
+  mediaId,
+  matchedKeyword,
+}: {
+  automation: AiCapableAutomation;
+  commentId: string;
+  commentText: string;
+  commenterId: string;
+  commenterName: string | null | undefined;
+  mediaId: string | null | undefined;
+  matchedKeyword: string | null;
+}): Promise<AiReplyResult | null> {
+  const agent = resolveAgent(automation, automation.instagramAccount);
+  if (!agent) return null;
+
+  let secret: string;
+  try {
+    secret = decryptToken(agent.encryptedSecret);
+  } catch {
+    return { kind: "fallback", error: "could not decrypt the agent secret" };
+  }
+
+  return requestAiReply({
+    url: agent.url,
+    secret,
+    payload: {
+      event: "comment",
+      campaign: {
+        id: automation.id,
+        name: automation.name,
+        goal: automation.goal,
+        dmMessage: automation.dmMessage,
+        publicReplyMessages: automation.publicReplyMessages,
+      },
+      comment: { id: commentId, text: commentText, matchedKeyword },
+      commenter: { id: commenterId, username: commenterName ?? null },
+      post: { id: mediaId ?? null, url: automation.postUrl },
+      account: {
+        instagramId: automation.instagramAccount.instagramId,
+        username: automation.instagramAccount.username,
+      },
+      hasLinks: automation.trackedLinks.length > 0,
+    },
+  });
+}
+
 async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   const {
     instagramAccountId,
@@ -475,6 +549,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // already sent but whose public reply never posted (e.g. it hit a rate
     // limit) must still come back so the public reply can be retried.
     if (existingLog?.status === "SKIPPED_PLAN_LIMIT") continue;
+    if (existingLog?.status === "SKIPPED_AI") continue;
     if (
       !needsDm &&
       (alreadyPublicReplied || existingLog?.publicReplyDeliveryUnconfirmed || !automation.publicReplyEnabled)
@@ -557,6 +632,44 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
       update: {},
     });
 
+    // AI reply: ask the account's n8n agent once per (campaign, comment) and
+    // store the answer before sending, so a retry reuses the same text and never
+    // calls the agent twice. Any agent failure falls back to the fixed texts.
+    let aiDm: string | null = existingLog?.aiDmText ?? null;
+    let aiPublicReply: string | null = existingLog?.aiPublicReplyText ?? null;
+    if (!existingLog?.aiStatus) {
+      const ai = await askAgentForCommentReply({
+        automation,
+        commentId,
+        commentText,
+        commenterId,
+        commenterName,
+        mediaId,
+        matchedKeyword: matchResult.matchedKeyword,
+      });
+      if (ai) {
+        const where = { automationId_commentId: { automationId: automation.id, commentId } };
+        if (ai.kind === "skip") {
+          await prisma.dmLog.update({
+            where,
+            data: { status: "SKIPPED_AI", aiStatus: "SKIPPED", errorMessage: ai.reason },
+          });
+          continue;
+        }
+        if (ai.kind === "used") {
+          aiDm = ai.dm;
+          aiPublicReply = ai.publicReply;
+          await prisma.dmLog.update({
+            where,
+            data: { aiStatus: "USED", aiDmText: ai.dm, aiPublicReplyText: ai.publicReply, aiError: null },
+          });
+        } else {
+          await prisma.dmLog.update({ where, data: { aiStatus: "FALLBACK", aiError: ai.error } });
+        }
+      }
+    }
+    const dmText = aiDm ?? automation.dmMessage;
+
     // Public reply leg — decoupled from the DM and posted first so a DM failure
     // (e.g. a non-follower whose messaging is restricted) never suppresses it.
     // Idempotent across retries via publicReplySentAt.
@@ -568,13 +681,14 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           : [];
     if (
       automation.publicReplyEnabled &&
-      replyPool.length > 0 &&
+      (replyPool.length > 0 || aiPublicReply) &&
       !existingLog?.publicReplySentAt &&
       !existingLog?.publicReplyDeliveryUnconfirmed &&
       await claimCommentDelivery(automation.id, commentId, "public")
     ) {
       try {
-        const chosen = replyPool[Math.floor(Math.random() * replyPool.length)];
+        const chosen =
+          aiPublicReply ?? replyPool[Math.floor(Math.random() * replyPool.length)];
         const publicReply = renderMessageWithTracking({
           message: chosen,
           commenterName,
@@ -778,7 +892,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         // Try button template first; if Meta rejects it, fall back to inline links.
         const bodyText =
           renderMessageWithoutLink({
-            message: automation.dmMessage,
+            message: dmText,
             commenterName,
           }) || "Here's your link:";
         const buttons = buildLinkButtons(
@@ -807,7 +921,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             formatError(buttonError)
           );
           const fallbackMessage = buildInlineLinkFallback(
-            automation.dmMessage,
+            dmText,
             commenterName,
             automation.trackedLinks,
             bodyText,
@@ -827,7 +941,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         }
       } else {
         const dmMessage = renderMessageWithTracking({
-          message: automation.dmMessage,
+          message: dmText,
           commenterName,
           trackedLinks: automation.trackedLinks,
           recipientToken: hashRecipientId(commenterId),
@@ -1133,6 +1247,18 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     recipientId: userId,
   });
 
+  // With an opening DM or follow gate the link arrives here, after a tap. Use
+  // the text the AI agent wrote for this person's comment, if there is one.
+  const aiDmText = automation.aiReplyEnabled
+    ? (
+        await prisma.dmLog.findFirst({
+          where: { automationId: automation.id, commenterId: userId, aiStatus: "USED", aiDmText: { not: null } },
+          orderBy: { createdAt: "desc" },
+          select: { aiDmText: true },
+        })
+      )?.aiDmText ?? null
+    : null;
+
   const operationId = createHash("sha256")
     .update(JSON.stringify([
       automation.instagramAccountId,
@@ -1290,7 +1416,7 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       send: () =>
         sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: automation,
+          automation: aiDmText ? { ...automation, dmMessage: aiDmText } : automation,
           userId: userId,
           commenterName: commenterName,
           context: "postback",
