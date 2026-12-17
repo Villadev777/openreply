@@ -156,6 +156,13 @@ model InstagramAccount {
   accessToken       String
   tokenExpiresAt    DateTime?
   webhookSubscribed Boolean  @default(false)
+  /// Per-account n8n agent that writes campaign replies. One URL and one
+  /// signing secret per account, so clients never share an agent.
+  aiAgentEnabled       Boolean   @default(false)
+  aiAgentWebhookUrl    String?
+  aiAgentSecret        String?   /// encrypted with ENCRYPTION_KEY
+  aiAgentLastError     String?
+  aiAgentLastCheckedAt DateTime?
   connectedAt       DateTime @default(now())
   updatedAt         DateTime @updatedAt
 
@@ -221,6 +228,10 @@ model Automation {
   publicReplyEnabled Boolean @default(false)
   publicReplyMessage String?
   publicReplyMessages String[] @default([])
+  // Ask the account's n8n agent to write the DM and public reply. The fixed
+  // texts above stay required: they are the fallback when the agent fails.
+  aiReplyEnabled       Boolean @default(false)
+  aiWebhookUrlOverride String?
   isActive       Boolean @default(true)
   wholeWordMatch Boolean @default(true)
   reportShareSlug    String? @unique
@@ -263,6 +274,13 @@ model DmLog {
   publicReplyDeliveryUnconfirmed Boolean @default(false)
   publicReplySentAt DateTime?
   publicReplyError  String?
+
+  // AI reply outcome, stored before sending so retries reuse the same text
+  // and never call the agent twice for one comment.
+  aiStatus          AiReplyStatus?
+  aiDmText          String?
+  aiPublicReplyText String?
+  aiError           String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -396,6 +414,13 @@ enum DmStatus {
   SKIPPED_RATE_LIMIT
   SKIPPED_PLAN_LIMIT
   SKIPPED_NO_MATCH
+  SKIPPED_AI
+}
+
+enum AiReplyStatus {
+  USED
+  FALLBACK
+  SKIPPED
 }
 
 enum WebhookStatus {
