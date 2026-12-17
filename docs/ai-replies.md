@@ -71,6 +71,10 @@ Omitted, empty or `null` fields fall back to the fixed text. Anything else (HTTP
 
 The hourly rate limit, deduplication and the follow gate work exactly as without AI. On retries OpenReply reuses the first answer, so the agent is called once per comment.
 
+## Ready-made workflow
+
+[`docs/n8n/openreply-ai-agent.workflow.json`](n8n/openreply-ai-agent.workflow.json) is a template you can import into n8n (**Import from file**). It verifies the signature with the built-in **Crypto** node (no environment variables needed), asks the model for a JSON answer, enforces OpenReply's limits and answers `401` on a bad signature. Duplicate it once per client, then set that client's secret, webhook path, prompt and model.
+
 ## Verify the signature in n8n
 
 Add a **Code** node right after the Webhook node:

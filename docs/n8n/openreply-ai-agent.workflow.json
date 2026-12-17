@@ -1,0 +1,270 @@
+{
+  "name": "OpenReply · Agente IA (plantilla por cliente)",
+  "nodes": [
+    {
+      "id": "a1",
+      "name": "Webhook OpenReply",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        300
+      ],
+      "webhookId": "openreply-ai-template",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "openreply-ai-cliente",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "id": "a2",
+      "name": "Calcular firma",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [
+        220,
+        300
+      ],
+      "notes": "Pega aquí el secreto que OpenReply muestra en Ajustes > Agente IA (n8n) para la cuenta de este cliente.",
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ JSON.stringify($json.body) }}",
+        "dataPropertyName": "firmaCalculada",
+        "secret": "PEGA_AQUI_EL_SECRETO_DE_OPENREPLY",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "a3",
+      "name": "¿Firma válida?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        440,
+        300
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ 'sha256=' + $json.firmaCalculada }}",
+              "rightValue": "={{ $json.headers['x-openreply-signature'] }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "a4",
+      "name": "Redactar respuesta",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        680,
+        200
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "=Comentario de Instagram que debes responder:\n\"{{ $('Webhook OpenReply').item.json.body.comment.text }}\"\n\nAutor: @{{ $('Webhook OpenReply').item.json.body.commenter.username }}\nCuenta que responde: @{{ $('Webhook OpenReply').item.json.body.account.username }}\nCampaña: {{ $('Webhook OpenReply').item.json.body.campaign.name }}\nPalabra clave detectada: {{ $('Webhook OpenReply').item.json.body.comment.matchedKeyword || 'ninguna' }}\nLa campaña envía un enlace: {{ $('Webhook OpenReply').item.json.body.hasLinks ? 'sí' : 'no' }}\n\nDM de referencia (tono y contenido que el cliente quiere transmitir):\n{{ $('Webhook OpenReply').item.json.body.campaign.dmMessage }}\n\nRespuestas públicas de referencia:\n{{ ($('Webhook OpenReply').item.json.body.campaign.publicReplyMessages || []).join('\\n') }}",
+        "hasOutputParser": true,
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "message": "Eres el asistente de una marca que responde comentarios de Instagram.\n\nReglas:\n- Escribe en el mismo idioma del comentario.\n- dm: mensaje privado breve (máximo 600 caracteres), cálido y útil, que responda a lo que la persona preguntó usando la información del DM de referencia. No inventes precios, datos ni promesas que no estén en la referencia.\n- Si la campaña envía un enlace, incluye literalmente el texto {link} donde debe ir el enlace. No escribas URLs.\n- Puedes usar {username} para nombrar a la persona.\n- publicReply: respuesta pública corta (máximo 150 caracteres) que invite a revisar el DM. Nunca pongas datos privados ni el enlace en público.\n- Si el comentario es spam, un insulto, o no tiene relación con la marca, responde skip: true con un reason breve y deja dm y publicReply vacíos.\n\nDevuelve solo el JSON pedido."
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a5",
+      "name": "Modelo de IA",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        620,
+        420
+      ],
+      "notes": "Elige aquí tu credencial y modelo. Puedes reemplazar este nodo por Anthropic, Gemini, etc.",
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4o-mini"
+        },
+        "options": {
+          "temperature": 0.6,
+          "timeout": 8000
+        }
+      }
+    },
+    {
+      "id": "a6",
+      "name": "Formato JSON",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.3,
+      "position": [
+        800,
+        420
+      ],
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"dm\": { \"type\": \"string\" },\n    \"publicReply\": { \"type\": \"string\" },\n    \"skip\": { \"type\": \"boolean\" },\n    \"reason\": { \"type\": \"string\" }\n  },\n  \"required\": [\"skip\"]\n}"
+      }
+    },
+    {
+      "id": "a7",
+      "name": "Armar respuesta para OpenReply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        200
+      ],
+      "parameters": {
+        "jsCode": "// OpenReply acepta: dm (<=1000), publicReply (<=300), o skip + reason.\nconst out = $json.output ?? {};\nconst body = $('Webhook OpenReply').item.json.body;\nconst clean = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);\n\nif (out.skip === true) {\n  return { json: { skip: true, reason: clean(out.reason, 500) } };\n}\n\nlet dm = clean(out.dm, 1000);\n// Si la campaña tiene enlace y la IA lo olvidó, se añade al final.\nif (dm && body.hasLinks && !/\\{link\\}/i.test(dm)) {\n  dm = dm.slice(0, 1000 - 7) + ' {link}';\n}\nconst publicReply = clean(out.publicReply, 300);\n\nreturn { json: { dm, publicReply } };",
+        "mode": "runOnceForEachItem"
+      }
+    },
+    {
+      "id": "a8",
+      "name": "Responder a OpenReply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1180,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "a9",
+      "name": "Rechazar (firma inválida)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        680,
+        520
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ error: 'invalid signature' }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook OpenReply": {
+      "main": [
+        [
+          {
+            "node": "Calcular firma",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calcular firma": {
+      "main": [
+        [
+          {
+            "node": "¿Firma válida?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Firma válida?": {
+      "main": [
+        [
+          {
+            "node": "Redactar respuesta",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rechazar (firma inválida)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Modelo de IA": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Redactar respuesta",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formato JSON": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Redactar respuesta",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redactar respuesta": {
+      "main": [
+        [
+          {
+            "node": "Armar respuesta para OpenReply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Armar respuesta para OpenReply": {
+      "main": [
+        [
+          {
+            "node": "Responder a OpenReply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "executionTimeout": 15
+  }
+}
