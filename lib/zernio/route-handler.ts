@@ -8,12 +8,17 @@ export class ConnectionError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 
-export function withZernioManagement(handler: (context: WorkspaceContext, request: Request) => Promise<Response>) {
+export function withZernioManagement(
+  handler: (context: WorkspaceContext, request: Request) => Promise<Response>,
+  messages: { forbidden?: string; failure?: string } = {},
+) {
+  const forbidden = messages.forbidden ?? 'Only workspace owners and admins can manage the Zernio connection.';
+  const failure = messages.failure ?? 'Could not configure Zernio. Please retry.';
   return async (request: Request) => {
     try {
       const context = await getCurrentWorkspaceContext();
       if (!context) throw new ConnectionError('Sign in to manage your connection.', 401);
-      if (!canManageWorkspace(context.role)) throw new ConnectionError('Only workspace owners and admins can manage the Zernio connection.', 403);
+      if (!canManageWorkspace(context.role)) throw new ConnectionError(forbidden, 403);
       if (request.method !== 'GET') {
         const origin = request.headers.get('origin');
         // Behind a TLS-terminating proxy request.url is http://, so also accept the public NEXTAUTH_URL origin.
@@ -33,7 +38,7 @@ export function withZernioManagement(handler: (context: WorkspaceContext, reques
         const message = error.code === 401 ? 'The Zernio API key is invalid or expired.' : error.code === 403 ? 'Use an unrestricted, read-write Zernio key with access to this profile and Inbox.' : error.code === 402 ? 'This Zernio account needs Inbox access. Check your Zernio plan.' : error.message;
         return NextResponse.json({ success: false, error: message }, { status: 502 });
       }
-      return NextResponse.json({ success: false, error: 'Could not configure Zernio. Please retry.' }, { status: 502 });
+      return NextResponse.json({ success: false, error: failure }, { status: 502 });
     }
   };
 }
