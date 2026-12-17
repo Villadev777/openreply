@@ -66,7 +66,9 @@ import { hashRecipientId } from "@/lib/tracking/server";
 import { ZernioApiError } from "@/lib/zernio/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { requestAiReply, type AiReplyResult } from "@/lib/ai-reply/client";
-import { resolveAgent } from "@/lib/ai-reply/resolve";
+import { resolveAgent, resolveBuiltin } from "@/lib/ai-reply/resolve";
+import { requestBuiltinReply } from "@/lib/ai-reply/builtin";
+import type { AiEngine, AiProvider } from "@/app/generated/prisma/client";
 
 const BACKOFF_DELAYS = [5 * 60 * 1000, 15 * 60 * 1000, 45 * 60 * 1000];
 
@@ -405,6 +407,12 @@ type AiCapableAutomation = {
     aiAgentEnabled: boolean;
     aiAgentWebhookUrl: string | null;
     aiAgentSecret: string | null;
+    aiEngine: AiEngine;
+    aiProvider: AiProvider | null;
+    aiApiKey: string | null;
+    aiModel: string | null;
+    aiInstructions: string | null;
+    aiTemperature: number | null;
   };
 };
 
@@ -426,6 +434,36 @@ async function askAgentForCommentReply({
   mediaId: string | null | undefined;
   matchedKeyword: string | null;
 }): Promise<AiReplyResult | null> {
+  const payload = {
+    event: "comment" as const,
+    campaign: {
+      id: automation.id,
+      name: automation.name,
+      goal: automation.goal,
+      dmMessage: automation.dmMessage,
+      publicReplyMessages: automation.publicReplyMessages,
+    },
+    comment: { id: commentId, text: commentText, matchedKeyword },
+    commenter: { id: commenterId, username: commenterName ?? null },
+    post: { id: mediaId ?? null, url: automation.postUrl },
+    account: {
+      instagramId: automation.instagramAccount.instagramId,
+      username: automation.instagramAccount.username,
+    },
+    hasLinks: automation.trackedLinks.length > 0,
+  };
+
+  const builtin = resolveBuiltin(automation, automation.instagramAccount);
+  if (builtin) {
+    let apiKey: string;
+    try {
+      apiKey = decryptToken(builtin.encryptedKey);
+    } catch {
+      return { kind: "fallback", error: "could not decrypt the AI API key" };
+    }
+    return requestBuiltinReply({ ...builtin, apiKey, payload });
+  }
+
   const agent = resolveAgent(automation, automation.instagramAccount);
   if (!agent) return null;
 
@@ -436,28 +474,7 @@ async function askAgentForCommentReply({
     return { kind: "fallback", error: "could not decrypt the agent secret" };
   }
 
-  return requestAiReply({
-    url: agent.url,
-    secret,
-    payload: {
-      event: "comment",
-      campaign: {
-        id: automation.id,
-        name: automation.name,
-        goal: automation.goal,
-        dmMessage: automation.dmMessage,
-        publicReplyMessages: automation.publicReplyMessages,
-      },
-      comment: { id: commentId, text: commentText, matchedKeyword },
-      commenter: { id: commenterId, username: commenterName ?? null },
-      post: { id: mediaId ?? null, url: automation.postUrl },
-      account: {
-        instagramId: automation.instagramAccount.instagramId,
-        username: automation.instagramAccount.username,
-      },
-      hasLinks: automation.trackedLinks.length > 0,
-    },
-  });
+  return requestAiReply({ url: agent.url, secret, payload });
 }
 
 async function processComment(job: Job<ProcessCommentJob>): Promise<void> {

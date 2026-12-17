@@ -2297,6 +2297,35 @@ describe("DM Worker — AI replies from the account's n8n agent", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(mockSendPrivateReply).toHaveBeenCalled();
   });
+
+  it("a built-in account calls its provider with its own key, never n8n", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([
+      {
+        ...aiAutomation,
+        instagramAccount: {
+          ...aiAccount,
+          aiEngine: "BUILTIN",
+          aiProvider: "OPENROUTER",
+          aiApiKey: "encrypted_key",
+          aiModel: "openai/gpt-4o-mini",
+          aiInstructions: "Vendemos guias",
+          aiTemperature: 0.5,
+        },
+      },
+    ]);
+    agentAnswers({ choices: [{ message: { content: '{"dm":"Hola desde la IA","publicReply":"Revisa tu DM"}' } }] });
+
+    await getProcessor()(createMockJob());
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect((init.headers as Record<string, string>).Authorization).toBe("Bearer decrypted_token");
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe("Hola desde la IA");
+    expect(mockPrisma.dmLog.update).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ aiStatus: "USED", aiDmText: "Hola desde la IA" }) })
+    );
+  });
 });
 
 describe("DM Worker — AI text on the button-tap reveal", () => {

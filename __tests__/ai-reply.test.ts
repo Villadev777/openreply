@@ -8,7 +8,7 @@ import {
   signBody,
   type AiReplyRequest,
 } from "../lib/ai-reply/client";
-import { resolveAgent } from "../lib/ai-reply/resolve";
+import { resolveAgent, resolveBuiltin } from "../lib/ai-reply/resolve";
 
 const payload: AiReplyRequest = {
   event: "comment",
@@ -237,5 +237,45 @@ describe("resolveAgent", () => {
     expect(resolveAgent({ aiReplyEnabled: true, aiWebhookUrlOverride: null }, { ...accountA, aiAgentEnabled: false })).toBeNull();
     expect(resolveAgent({ aiReplyEnabled: true, aiWebhookUrlOverride: null }, { ...accountA, aiAgentSecret: null })).toBeNull();
     expect(resolveAgent({ aiReplyEnabled: true, aiWebhookUrlOverride: null }, { ...accountA, aiAgentWebhookUrl: null })).toBeNull();
+  });
+});
+
+describe("resolveBuiltin", () => {
+  const on = { aiReplyEnabled: true, aiWebhookUrlOverride: null };
+  const account = {
+    aiAgentEnabled: true,
+    aiAgentWebhookUrl: "https://n8n.example.com/webhook/a",
+    aiAgentSecret: "secret-a",
+    aiEngine: "BUILTIN" as const,
+    aiProvider: "OPENROUTER" as const,
+    aiApiKey: "enc-key-a",
+    aiModel: "openai/gpt-4o-mini",
+    aiInstructions: "Vendemos cerámica",
+    aiTemperature: 0.4,
+  };
+
+  it("uses the account's own key, model and instructions", () => {
+    expect(resolveBuiltin(on, account)).toEqual({
+      provider: "OPENROUTER",
+      encryptedKey: "enc-key-a",
+      model: "openai/gpt-4o-mini",
+      instructions: "Vendemos cerámica",
+      temperature: 0.4,
+    });
+    expect(resolveBuiltin(on, { ...account, aiApiKey: "enc-key-b" })?.encryptedKey).toBe("enc-key-b");
+  });
+
+  it("a built-in account never goes to n8n, and an n8n account never goes built-in", () => {
+    expect(resolveAgent(on, account)).toBeNull();
+    expect(resolveBuiltin(on, { ...account, aiEngine: "N8N" })).toBeNull();
+    expect(resolveAgent(on, { ...account, aiEngine: "N8N" })).not.toBeNull();
+  });
+
+  it("needs the campaign toggle, the account toggle, a provider, a key and a model", () => {
+    expect(resolveBuiltin({ ...on, aiReplyEnabled: false }, account)).toBeNull();
+    expect(resolveBuiltin(on, { ...account, aiAgentEnabled: false })).toBeNull();
+    expect(resolveBuiltin(on, { ...account, aiProvider: null })).toBeNull();
+    expect(resolveBuiltin(on, { ...account, aiApiKey: null })).toBeNull();
+    expect(resolveBuiltin(on, { ...account, aiModel: "  " })).toBeNull();
   });
 });

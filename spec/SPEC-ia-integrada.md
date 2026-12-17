@@ -1,6 +1,6 @@
 # Spec Delta: IA integrada en OpenReply — V2
 
-Status: proposed
+Status: approved (respuestas del 2026-12-17 incorporadas)
 
 Cambio sobre [SPEC-respuestas-dinamicas.md](SPEC-respuestas-dinamicas.md) (V1, desplegada
 en openreply.brandora.space con la imagen `openreply-app:ia`). Implementa el punto
@@ -131,25 +131,32 @@ TDD, Vitest, `fetch` simulado (ninguna prueba llama a un proveedor real):
 7. Un member no ve ni cambia clave, proveedor, modelo ni instrucciones.
 8. La clave no aparece en ninguna respuesta de la API ni en los logs del servidor.
 
-## Supuestos
+## Decisiones
 
-- Cada cuenta tiene su propia clave. Si prefieres usar una clave tuya para todos, igual
-  funciona: pegas la misma clave en cada cuenta (ver pregunta abierta 1).
-- Los modelos se escriben como texto; la UI sugiere algunos pero no valida contra el proveedor
-  (la caja de prueba es la validación).
+1. **Clave por cliente.** Cada cuenta lleva la clave de IA de su cliente, que paga su uso.
+   Si la agencia quiere usar la suya en una cuenta, la pega ahí. No hay clave global.
+2. **Quién edita.** Hoy la agencia (owner/admin) gestiona todo; los members no ven ni
+   cambian clave, proveedor, modelo ni instrucciones. Dar acceso a clientes es futuro.
+3. **Primer proveedor: OpenRouter.** La prueba de punta a punta se hace con OpenRouter.
+   Los otros tres proveedores se implementan y prueban con `fetch` simulado.
+- Los modelos se escriben como texto; la UI sugiere algunos pero no valida contra el
+  proveedor (la caja de prueba es la validación).
+
+## Límite conocido: acceso de clientes (no se resuelve en esta versión)
+
+Una invitación agrega a la persona al workspace de quien invita, con **todas** sus
+cuentas. Y quien pertenece a varios workspaces solo ve el más antiguo (no hay selector).
+Por eso, para que un cliente entre sin ver a los demás clientes, hace falta un workspace
+por cliente **y** un selector de workspace para la agencia. Hasta entonces: no invitar
+clientes al workspace de la agencia.
 
 ## Fuera de alcance (V3)
 
+- Selector de workspace y un workspace por cliente, para que los clientes entren a su
+  propio OpenReply invitados por la agencia.
+- Members que editan instrucciones pero no la clave.
 - Clave global de la agencia con límite de gasto por cliente.
 - Base de conocimiento / documentos (RAG) y herramientas (consultar stock, CRM).
 - Instrucciones distintas por campaña (hoy la campaña aporta su DM fijo como referencia).
 - IA en DMs entrantes, respuestas a historias, follow-up y follow gate (igual que en V1).
 - Conteo de tokens y costo por cliente.
-
-## Preguntas abiertas
-
-1. ¿Clave por cliente (cada uno paga su IA) o una clave tuya para todos? Esta spec asume
-   clave por cuenta, que cubre ambos casos manualmente; una clave global con límites sería V3.
-2. ¿Los clientes entrarán a OpenReply a editar sus instrucciones, o solo tú? Si entran,
-   conviene que un member pueda editar instrucciones pero no la clave.
-3. ¿Qué proveedor usarás primero? Lo probaríamos de punta a punta con ese.
