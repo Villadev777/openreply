@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { ctx, mockPrisma, mockRequestAiReply } = vi.hoisted(() => ({
+const { ctx, mockPrisma, mockRequestAiReply, mockRequestBuiltinReply } = vi.hoisted(() => ({
   ctx: { value: { workspaceId: "ws_ours", role: "OWNER" } as { workspaceId: string; role: string } | null },
   mockPrisma: {
     instagramAccount: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
+    automation: { findFirst: vi.fn() },
   },
   mockRequestAiReply: vi.fn(),
+  mockRequestBuiltinReply: vi.fn(),
 }));
 
 vi.mock("@/app/generated/prisma/client", () => ({ Prisma: { PrismaClientKnownRequestError: class extends Error {} } }));
@@ -22,6 +24,11 @@ vi.mock("@/lib/meta/oauth", () => ({
 vi.mock("@/lib/ai-reply/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ai-reply/client")>()),
   requestAiReply: mockRequestAiReply,
+}));
+
+vi.mock("@/lib/ai-reply/builtin", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/ai-reply/builtin")>()),
+  requestBuiltinReply: mockRequestBuiltinReply,
 }));
 
 import { GET, POST, PUT } from "@/app/api/instagram/ai-agent/route";
@@ -44,6 +51,12 @@ const account = {
   aiAgentSecret: null as string | null,
   aiAgentLastError: null,
   aiAgentLastCheckedAt: null,
+  aiEngine: "N8N" as "N8N" | "BUILTIN",
+  aiProvider: null as string | null,
+  aiApiKey: null as string | null,
+  aiModel: null as string | null,
+  aiInstructions: null as string | null,
+  aiTemperature: null as number | null,
 };
 
 beforeEach(() => {
@@ -178,5 +191,114 @@ describe("POST", () => {
     const response = await call("POST", { accountId: "acc_1", action: "test" });
     expect(response.status).toBe(400);
     expect(mockRequestAiReply).not.toHaveBeenCalled();
+  });
+});
+
+describe("built-in engine", () => {
+  const builtinAccount = {
+    ...account,
+    aiAgentEnabled: true,
+    aiEngine: "BUILTIN" as const,
+    aiProvider: "OPENROUTER",
+    aiApiKey: "enc(sk-or-old)",
+    aiModel: "openai/gpt-4o-mini",
+    aiInstructions: "Vendemos cerámica",
+    aiTemperature: 0.5,
+  };
+  function useAccount(row: object) {
+    mockPrisma.instagramAccount.findFirst.mockImplementation(async ({ where }: { where: { id: string; workspaceId: string } }) =>
+      where.id === account.id && where.workspaceId === account.workspaceId ? { ...row } : null
+    );
+  }
+
+  it("GET says whether a key is saved but never returns it", async () => {
+    mockPrisma.instagramAccount.findMany.mockResolvedValue([builtinAccount]);
+    const text = await (await GET(new Request(URL_BASE))).text();
+    expect(text).not.toContain("sk-or-old");
+    const row = JSON.parse(text).data.accounts[0];
+    expect(row).toMatchObject({ aiEngine: "BUILTIN", aiProvider: "OPENROUTER", aiModel: "openai/gpt-4o-mini", hasApiKey: true });
+    expect(row.aiApiKey).toBeUndefined();
+  });
+
+  it("PUT saves provider, encrypted key, model and instructions, and never echoes the key", async () => {
+    const response = await call("PUT", {
+      accountId: "acc_1",
+      enabled: true,
+      engine: "BUILTIN",
+      provider: "OPENROUTER",
+      apiKey: "sk-or-new",
+      model: "openai/gpt-4o-mini",
+      instructions: "Vendemos cerámica",
+      temperature: 0.3,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toContain("sk-or-new");
+    expect(mockPrisma.instagramAccount.update.mock.calls[0][0].data).toMatchObject({
+      aiAgentEnabled: true,
+      aiEngine: "BUILTIN",
+      aiProvider: "OPENROUTER",
+      aiApiKey: "enc(sk-or-new)",
+      aiModel: "openai/gpt-4o-mini",
+      aiInstructions: "Vendemos cerámica",
+      aiTemperature: 0.3,
+    });
+  });
+
+  it("PUT keeps the saved key when none is sent, and clears it on null", async () => {
+    useAccount(builtinAccount);
+    await call("PUT", { accountId: "acc_1", enabled: true, engine: "BUILTIN", provider: "OPENROUTER", model: "x/y" });
+    expect(mockPrisma.instagramAccount.update.mock.calls[0][0].data.aiApiKey).toBeUndefined();
+    await call("PUT", { accountId: "acc_1", enabled: false, engine: "BUILTIN", apiKey: null });
+    expect(mockPrisma.instagramAccount.update.mock.calls[1][0].data.aiApiKey).toBeNull();
+  });
+
+  it("PUT cannot enable the built-in engine without provider, key and model", async () => {
+    expect((await call("PUT", { accountId: "acc_1", enabled: true, engine: "BUILTIN", provider: "OPENROUTER", model: "x/y" })).status).toBe(400);
+    expect((await call("PUT", { accountId: "acc_1", enabled: true, engine: "BUILTIN", apiKey: "k", model: "x/y" })).status).toBe(400);
+    expect(mockPrisma.instagramAccount.update).not.toHaveBeenCalled();
+  });
+
+  it("PUT rejects an unknown provider and over-long instructions", async () => {
+    expect((await call("PUT", { accountId: "acc_1", enabled: false, engine: "BUILTIN", provider: "EVIL" })).status).toBe(400);
+    expect((await call("PUT", { accountId: "acc_1", enabled: false, engine: "BUILTIN", instructions: "x".repeat(4001) })).status).toBe(400);
+  });
+
+  it("POST test previews a reply with the account's key and the typed comment", async () => {
+    useAccount(builtinAccount);
+    mockRequestBuiltinReply.mockResolvedValue({ kind: "used", dm: "Hola", publicReply: "DM" });
+    const response = await call("POST", { accountId: "acc_1", action: "test", commentText: "¿precio?" });
+    expect(response.status).toBe(200);
+    const args = mockRequestBuiltinReply.mock.calls[0][0];
+    expect(args).toMatchObject({ provider: "OPENROUTER", apiKey: "sk-or-old", model: "openai/gpt-4o-mini" });
+    expect(args.payload.comment.text).toBe("¿precio?");
+    expect(args.payload.test).toBe(true);
+    expect(mockRequestAiReply).not.toHaveBeenCalled();
+    expect((await response.json()).data.result).toEqual({ kind: "used", dm: "Hola", publicReply: "DM" });
+  });
+
+  it("POST test can use a campaign of the same account, never another account's", async () => {
+    useAccount(builtinAccount);
+    mockRequestBuiltinReply.mockResolvedValue({ kind: "used", dm: "Hola", publicReply: null });
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      id: "auto_1",
+      name: "Guía",
+      goal: null,
+      dmMessage: "Aquí está: {link}",
+      publicReplyMessages: [],
+      postUrl: null,
+      _count: { trackedLinks: 1 },
+    });
+    await call("POST", { accountId: "acc_1", action: "test", automationId: "auto_1" });
+    expect(mockPrisma.automation.findFirst.mock.calls[0][0].where).toMatchObject({ id: "auto_1", instagramAccountId: "acc_1" });
+    expect(mockRequestBuiltinReply.mock.calls[0][0].payload).toMatchObject({ campaign: { name: "Guía" }, hasLinks: true });
+
+    mockPrisma.automation.findFirst.mockResolvedValue(null);
+    expect((await call("POST", { accountId: "acc_1", action: "test", automationId: "other" })).status).toBe(404);
+  });
+
+  it("POST test refuses without a saved key", async () => {
+    useAccount({ ...builtinAccount, aiApiKey: null });
+    expect((await call("POST", { accountId: "acc_1", action: "test" })).status).toBe(400);
+    expect(mockRequestBuiltinReply).not.toHaveBeenCalled();
   });
 });
