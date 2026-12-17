@@ -143,6 +143,7 @@ export async function requestAiReply({
     try {
       json = await response.json();
     } catch {
+      if (controller.signal.aborted) return fallback(`agent timed out after ${timeoutMs} ms`);
       return fallback("agent response is not valid JSON");
     }
     return parseAiReply(json);

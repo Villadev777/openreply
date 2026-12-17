@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildPrompt, requestBuiltinReply, PROVIDER_URLS } from "@/lib/ai-reply/builtin";
+import { BUILTIN_TIMEOUT_MS, buildPrompt, requestBuiltinReply, PROVIDER_URLS } from "@/lib/ai-reply/builtin";
 import type { AiReplyRequest } from "@/lib/ai-reply/client";
 
 const payload: AiReplyRequest = {
@@ -127,6 +127,24 @@ describe("requestBuiltinReply", () => {
     );
     const result = await call("OPENROUTER", fetchImpl as never, { timeoutMs: 10 });
     expect(result).toMatchObject({ kind: "fallback", error: expect.stringContaining("timed out") });
+  });
+
+  it("a model that stalls after the headers is reported as a timeout, not as bad JSON", async () => {
+    const fetchImpl = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("  "));
+          init.signal?.addEventListener("abort", () => controller.error(new Error("aborted")));
+        },
+      });
+      return new Response(body, { status: 200 });
+    });
+    const result = await call("OPENROUTER", fetchImpl as never, { timeoutMs: 10 });
+    expect(result).toMatchObject({ kind: "fallback", error: expect.stringContaining("timed out") });
+  });
+
+  it("gives slow free models more time than the n8n webhook", () => {
+    expect(BUILTIN_TIMEOUT_MS).toBeGreaterThanOrEqual(20_000);
   });
 
   it("refuses to call without a key or model", async () => {

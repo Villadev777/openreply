@@ -208,7 +208,7 @@ export function AiAgentSettings({ canManage }: { canManage: boolean }) {
                   {(["BUILTIN", "N8N"] as const).map((engine) => (
                     <label
                       key={engine}
-                      className={`cursor-pointer rounded px-3 py-1.5 text-xs font-medium transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent ${
+                      className={`relative cursor-pointer rounded px-3 py-1.5 text-xs font-medium transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent ${
                         row.engine === engine ? "bg-accent/10 text-accent" : "text-muted hover:text-foreground"
                       }`}
                     >

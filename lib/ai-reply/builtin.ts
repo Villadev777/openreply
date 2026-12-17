@@ -16,6 +16,8 @@ export const PROVIDER_URLS: Record<AiProvider, string> = {
 };
 
 export const AI_INSTRUCTIONS_MAX = 4000;
+// Free/shared models often take 10-20 s. BullMQ renews the job lock while we wait.
+export const BUILTIN_TIMEOUT_MS = 20_000;
 const ANTHROPIC_VERSION = "2026-10-21";
 // Room for adaptive thinking on Claude models plus a short JSON answer.
 const ANTHROPIC_MAX_TOKENS = 4000;
@@ -145,7 +147,7 @@ export async function requestBuiltinReply({
   instructions,
   temperature,
   payload,
-  timeoutMs = AI_LIMITS.timeoutMs,
+  timeoutMs = BUILTIN_TIMEOUT_MS,
   fetchImpl = fetch,
 }: {
   provider: AiProvider;
@@ -178,6 +180,9 @@ export async function requestBuiltinReply({
     try {
       json = await response.json();
     } catch {
+      // The provider sends headers first and the body when the model finishes:
+      // an abort while reading it is a timeout, not bad JSON.
+      if (controller.signal.aborted) return fallback(`provider timed out after ${timeoutMs} ms`);
       return fallback("provider response is not valid JSON");
     }
     const text = readText(provider, json);
