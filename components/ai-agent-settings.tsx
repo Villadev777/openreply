@@ -3,6 +3,9 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "@/lib/i18n/provider";
 
+type Engine = "N8N" | "BUILTIN";
+type Provider = "OPENROUTER" | "OPENAI" | "ANTHROPIC" | "GEMINI";
+
 interface AgentAccount {
   id: string;
   username: string;
@@ -11,6 +14,12 @@ interface AgentAccount {
   aiAgentLastError: string | null;
   aiAgentLastCheckedAt: string | null;
   hasSecret: boolean;
+  aiEngine: Engine;
+  aiProvider: Provider | null;
+  aiModel: string | null;
+  aiInstructions: string | null;
+  aiTemperature: number | null;
+  hasApiKey: boolean;
 }
 
 type TestResult =
@@ -19,7 +28,14 @@ type TestResult =
   | { kind: "fallback"; error: string };
 
 interface RowState {
+  engine: Engine;
   url: string;
+  provider: Provider;
+  apiKey: string;
+  model: string;
+  instructions: string;
+  temperature: number;
+  sample: string;
   enabled: boolean;
   busy: "save" | "test" | "regenerate" | null;
   error: string | null;
@@ -27,10 +43,20 @@ interface RowState {
   test: TestResult | null;
 }
 
+const PROVIDERS: { id: Provider; label: string; models: string[] }[] = [
+  { id: "OPENROUTER", label: "OpenRouter", models: ["openai/gpt-4o-mini", "google/gemini-2.0-flash-001", "meta-llama/llama-3.3-70b-instruct"] },
+  { id: "OPENAI", label: "OpenAI", models: ["gpt-4o-mini", "gpt-4.1-mini"] },
+  { id: "ANTHROPIC", label: "Anthropic", models: ["claude-haiku-5-5", "claude-sonnet-5-5"] },
+  { id: "GEMINI", label: "Google Gemini", models: ["gemini-2.0-flash", "gemini-2.5-flash"] },
+];
+const INSTRUCTIONS_MAX = 4000;
+
 const FIELD =
   "w-full rounded border border-border bg-surface px-3 py-2 text-sm text-foreground outline-none transition-colors focus:border-accent/40";
 const BUTTON =
   "rounded border border-border px-3 py-1.5 text-xs font-medium text-muted transition-colors hover:border-border-hover hover:text-foreground disabled:opacity-50";
+const PRIMARY =
+  "shrink-0 rounded bg-accent px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50";
 
 async function send(method: "PUT" | "POST", body: object) {
   const res = await fetch("/api/instagram/ai-agent", {
@@ -41,7 +67,25 @@ async function send(method: "PUT" | "POST", body: object) {
   return res.json();
 }
 
-/** Per-account n8n agent. Each Instagram account gets its own URL and secret. */
+function rowFrom(a: AgentAccount, prev: RowState | undefined): RowState {
+  return {
+    engine: a.aiEngine,
+    url: a.aiAgentWebhookUrl ?? "",
+    provider: a.aiProvider ?? "OPENROUTER",
+    apiKey: "",
+    model: a.aiModel ?? "",
+    instructions: a.aiInstructions ?? "",
+    temperature: a.aiTemperature ?? 0.6,
+    sample: prev?.sample ?? "",
+    enabled: a.aiAgentEnabled,
+    busy: null,
+    error: null,
+    secret: prev?.secret ?? null,
+    test: prev?.test ?? null,
+  };
+}
+
+/** Per-account AI replies: built-in (the client's own API key) or the account's n8n agent. */
 export function AiAgentSettings({ canManage }: { canManage: boolean }) {
   const { t, locale } = useI18n();
   const [accounts, setAccounts] = useState<AgentAccount[] | null>(null);
@@ -51,27 +95,13 @@ export function AiAgentSettings({ canManage }: { canManage: boolean }) {
     if (!payload.success || !payload.data) return;
     const list: AgentAccount[] = payload.data.accounts;
     setAccounts(list);
-    setRows((prev) =>
-      Object.fromEntries(
-        list.map((a) => [
-          a.id,
-          {
-            url: a.aiAgentWebhookUrl ?? "",
-            enabled: a.aiAgentEnabled,
-            busy: null,
-            error: null,
-            secret: prev[a.id]?.secret ?? null,
-            test: prev[a.id]?.test ?? null,
-          },
-        ])
-      )
-    );
+    setRows((prev) => Object.fromEntries(list.map((a) => [a.id, rowFrom(a, prev[a.id])])));
   }
 
   const load = () => fetch("/api/instagram/ai-agent", { cache: "no-store" }).then((r) => r.json()).then(apply);
 
   useEffect(() => {
-    // ponytail: members can't read agent settings (403), so the section stays hidden for them.
+    // ponytail: members can't read AI settings (403), so the section stays hidden for them.
     if (canManage) void fetch("/api/instagram/ai-agent", { cache: "no-store" }).then((r) => r.json()).then(apply);
   }, [canManage]);
 
@@ -81,16 +111,35 @@ export function AiAgentSettings({ canManage }: { canManage: boolean }) {
     setRows((prev) => ({ ...prev, [id]: { ...prev[id], ...next } }));
   }
 
-  async function save(id: string, enabled: boolean) {
+  async function save(id: string, enabled: boolean, extra: object = {}) {
     const row = rows[id];
     patch(id, { busy: "save", error: null, enabled });
-    const payload = await send("PUT", { accountId: id, enabled, webhookUrl: row.url.trim() || null });
+    const body =
+      row.engine === "BUILTIN"
+        ? {
+            accountId: id,
+            enabled,
+            engine: "BUILTIN",
+            provider: row.provider,
+            model: row.model.trim() || null,
+            instructions: row.instructions.trim() || null,
+            temperature: row.temperature,
+            ...(row.apiKey.trim() ? { apiKey: row.apiKey.trim() } : {}),
+            ...extra,
+          }
+        : { accountId: id, enabled, engine: "N8N", webhookUrl: row.url.trim() || null };
+    const payload = await send("PUT", body);
     if (!payload.success) {
       patch(id, { busy: null, error: payload.error, enabled: row.enabled });
       return;
     }
     patch(id, { busy: null, secret: payload.data.secret ?? rows[id].secret });
     await load();
+  }
+
+  async function removeKey(id: string) {
+    if (!confirm(t("Delete the saved API key? The AI stops answering for this account."))) return;
+    await save(id, false, { apiKey: null });
   }
 
   async function regenerate(id: string) {
@@ -101,27 +150,43 @@ export function AiAgentSettings({ canManage }: { canManage: boolean }) {
   }
 
   async function test(id: string) {
+    const sample = rows[id].sample.trim();
     patch(id, { busy: "test", error: null, test: null });
-    const payload = await send("POST", { accountId: id, action: "test" });
+    const payload = await send("POST", { accountId: id, action: "test", ...(sample ? { commentText: sample } : {}) });
     patch(id, payload.success ? { busy: null, test: payload.data.result } : { busy: null, error: payload.error });
     await load();
   }
 
   return (
     <section className="panel rounded p-4 sm:p-6">
-      <h2 className="text-base font-semibold">{t("AI agent (n8n)")}</h2>
+      <h2 className="text-base font-semibold">{t("AI replies")}</h2>
       <p className="mt-1 mb-6 text-sm text-muted">
-        {t("Each Instagram account uses its own n8n webhook, so one client's agent never answers for another.")}
+        {t("Each Instagram account has its own AI settings and key, so one client's AI never answers for another.")}
       </p>
 
       <div className="space-y-3">
         {accounts.map((account) => {
           const row = rows[account.id];
           if (!row) return null;
+          const builtin = row.engine === "BUILTIN";
           const savedUrl = account.aiAgentWebhookUrl ?? "";
-          const dirty = row.url.trim() !== savedUrl;
+          const engineChanged = row.engine !== account.aiEngine;
+          const dirty = builtin
+            ? engineChanged ||
+              row.apiKey.trim() !== "" ||
+              row.provider !== (account.aiProvider ?? "OPENROUTER") ||
+              row.model.trim() !== (account.aiModel ?? "") ||
+              row.instructions.trim() !== (account.aiInstructions ?? "") ||
+              row.temperature !== (account.aiTemperature ?? 0.6)
+            : engineChanged || row.url.trim() !== savedUrl;
+          const canTest = builtin
+            ? account.aiEngine === "BUILTIN" && account.hasApiKey && Boolean(account.aiModel)
+            : account.aiEngine === "N8N" && Boolean(savedUrl) && account.hasSecret;
+          const models = PROVIDERS.find((p) => p.id === row.provider)?.models ?? [];
+          const fieldId = (name: string) => `ai-${name}-${account.id}`;
+
           return (
-            <div key={account.id} className="space-y-3 rounded border border-border bg-surface/70 p-4">
+            <div key={account.id} className="space-y-4 rounded border border-border bg-surface/70 p-4">
               <div className="flex items-center justify-between gap-3">
                 <p className="text-sm font-semibold text-foreground">@{account.username}</p>
                 <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium text-muted">
@@ -137,32 +202,162 @@ export function AiAgentSettings({ canManage }: { canManage: boolean }) {
                 </label>
               </div>
 
-              <div className="space-y-1.5">
-                <label htmlFor={`agent-url-${account.id}`} className="text-xs font-medium text-foreground">
-                  {t("n8n webhook URL")}
-                </label>
-                <div className="flex flex-col gap-2 sm:flex-row">
-                  <input
-                    id={`agent-url-${account.id}`}
-                    type="url"
-                    inputMode="url"
-                    placeholder="https://n8n.example.com/webhook/..."
-                    className={FIELD}
-                    value={row.url}
-                    onChange={(e) => patch(account.id, { url: e.target.value })}
-                  />
-                  <button
-                    type="button"
-                    disabled={!dirty || row.busy !== null}
-                    onClick={() => save(account.id, row.enabled)}
-                    className="shrink-0 rounded bg-accent px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-accent-hover disabled:opacity-50"
-                  >
-                    {row.busy === "save" ? t("Saving...") : t("Save")}
-                  </button>
+              <fieldset className="space-y-1.5">
+                <legend className="text-xs font-medium text-foreground">{t("Who writes the replies")}</legend>
+                <div className="inline-flex rounded border border-border p-0.5">
+                  {(["BUILTIN", "N8N"] as const).map((engine) => (
+                    <label
+                      key={engine}
+                      className={`cursor-pointer rounded px-3 py-1.5 text-xs font-medium transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-accent ${
+                        row.engine === engine ? "bg-accent/10 text-accent" : "text-muted hover:text-foreground"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name={fieldId("engine")}
+                        value={engine}
+                        className="sr-only"
+                        checked={row.engine === engine}
+                        onChange={() => patch(account.id, { engine, test: null, error: null })}
+                      />
+                      {engine === "BUILTIN" ? t("Built-in AI") : t("n8n agent")}
+                    </label>
+                  ))}
                 </div>
-              </div>
+              </fieldset>
 
-              {row.secret && (
+              {builtin ? (
+                <div className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label htmlFor={fieldId("provider")} className="text-xs font-medium text-foreground">
+                        {t("Provider")}
+                      </label>
+                      <select
+                        id={fieldId("provider")}
+                        className={FIELD}
+                        value={row.provider}
+                        onChange={(e) => patch(account.id, { provider: e.target.value as Provider })}
+                      >
+                        {PROVIDERS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor={fieldId("model")} className="text-xs font-medium text-foreground">
+                        {t("Model")}
+                      </label>
+                      <input
+                        id={fieldId("model")}
+                        list={fieldId("models")}
+                        className={FIELD}
+                        placeholder={models[0]}
+                        value={row.model}
+                        onChange={(e) => patch(account.id, { model: e.target.value })}
+                      />
+                      <datalist id={fieldId("models")}>
+                        {models.map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor={fieldId("key")} className="text-xs font-medium text-foreground">
+                      {t("API key")}
+                    </label>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        id={fieldId("key")}
+                        type="password"
+                        autoComplete="off"
+                        className={FIELD}
+                        placeholder={account.hasApiKey ? t("Key saved. Paste a new one to replace it.") : "sk-..."}
+                        value={row.apiKey}
+                        onChange={(e) => patch(account.id, { apiKey: e.target.value })}
+                      />
+                      {account.hasApiKey && (
+                        <button type="button" className={BUTTON} disabled={row.busy !== null} onClick={() => removeKey(account.id)}>
+                          {t("Delete key")}
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted">{t("Stored encrypted. It is never shown again.")}</p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor={fieldId("instructions")} className="text-xs font-medium text-foreground">
+                      {t("Business instructions")}
+                    </label>
+                    <textarea
+                      id={fieldId("instructions")}
+                      rows={5}
+                      maxLength={INSTRUCTIONS_MAX}
+                      className={FIELD}
+                      placeholder={t("What the business sells, prices, tone, and what the AI must never say.")}
+                      value={row.instructions}
+                      onChange={(e) => patch(account.id, { instructions: e.target.value })}
+                    />
+                    <p className="text-right text-xs tabular-nums text-muted">
+                      {row.instructions.length}/{INSTRUCTIONS_MAX}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor={fieldId("temperature")} className="flex justify-between text-xs font-medium text-foreground">
+                      <span>{t("Creativity")}</span>
+                      <output htmlFor={fieldId("temperature")} className="tabular-nums text-muted">
+                        {row.temperature.toFixed(1)}
+                      </output>
+                    </label>
+                    <input
+                      id={fieldId("temperature")}
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.1}
+                      className="w-full accent-[var(--color-accent)]"
+                      value={row.temperature}
+                      onChange={(e) => patch(account.id, { temperature: Number(e.target.value) })}
+                    />
+                    {row.provider === "ANTHROPIC" && (
+                      <p className="text-xs text-muted">{t("Anthropic models ignore this setting.")}</p>
+                    )}
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button type="button" disabled={!dirty || row.busy !== null} onClick={() => save(account.id, row.enabled)} className={PRIMARY}>
+                      {row.busy === "save" ? t("Saving...") : t("Save")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <label htmlFor={fieldId("url")} className="text-xs font-medium text-foreground">
+                    {t("n8n webhook URL")}
+                  </label>
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <input
+                      id={fieldId("url")}
+                      type="url"
+                      inputMode="url"
+                      placeholder="https://n8n.example.com/webhook/..."
+                      className={FIELD}
+                      value={row.url}
+                      onChange={(e) => patch(account.id, { url: e.target.value })}
+                    />
+                    <button type="button" disabled={!dirty || row.busy !== null} onClick={() => save(account.id, row.enabled)} className={PRIMARY}>
+                      {row.busy === "save" ? t("Saving...") : t("Save")}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {row.secret && !builtin && (
                 <div role="status" className="space-y-1.5 rounded border border-warning/30 bg-warning/10 p-3">
                   <p className="text-xs font-medium text-foreground">
                     {t("Signing secret. Copy it into n8n now: it will not be shown again.")}
@@ -181,40 +376,53 @@ export function AiAgentSettings({ canManage }: { canManage: boolean }) {
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  className={BUTTON}
-                  disabled={!savedUrl || !account.hasSecret || row.busy !== null}
-                  onClick={() => test(account.id)}
-                >
-                  {row.busy === "test" ? t("Testing...") : t("Test connection")}
-                </button>
-                <button
-                  type="button"
-                  className={BUTTON}
-                  disabled={!account.hasSecret || row.busy !== null}
-                  onClick={() => regenerate(account.id)}
-                >
-                  {t("Regenerate secret")}
-                </button>
-                {account.aiAgentLastCheckedAt && (
-                  <span className="text-xs text-muted">
-                    {t("Last check")}: {new Date(account.aiAgentLastCheckedAt).toLocaleString(locale)}
-                    {" · "}
-                    {account.aiAgentLastError ? (
-                      <span className="text-error">{account.aiAgentLastError}</span>
-                    ) : (
-                      <span className="text-success">{t("OK")}</span>
-                    )}
-                  </span>
-                )}
+              <div className="space-y-2 border-t border-border pt-4">
+                <label htmlFor={fieldId("sample")} className="text-xs font-medium text-foreground">
+                  {t("Try it with an example comment")}
+                </label>
+                <textarea
+                  id={fieldId("sample")}
+                  rows={2}
+                  maxLength={2000}
+                  className={FIELD}
+                  placeholder={t("Hi! How much does it cost?")}
+                  value={row.sample}
+                  onChange={(e) => patch(account.id, { sample: e.target.value })}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" className={BUTTON} disabled={!canTest || dirty || row.busy !== null} onClick={() => test(account.id)}>
+                    {row.busy === "test" ? t("Testing...") : builtin ? t("Generate preview") : t("Test connection")}
+                  </button>
+                  {!builtin && (
+                    <button
+                      type="button"
+                      className={BUTTON}
+                      disabled={!account.hasSecret || row.busy !== null}
+                      onClick={() => regenerate(account.id)}
+                    >
+                      {t("Regenerate secret")}
+                    </button>
+                  )}
+                  {account.aiAgentLastCheckedAt && (
+                    <span className="text-xs text-muted">
+                      {t("Last check")}: {new Date(account.aiAgentLastCheckedAt).toLocaleString(locale)}
+                      {" · "}
+                      {account.aiAgentLastError ? (
+                        <span className="text-error">{account.aiAgentLastError}</span>
+                      ) : (
+                        <span className="text-success">{t("OK")}</span>
+                      )}
+                    </span>
+                  )}
+                </div>
+                {dirty && <p className="text-xs text-muted">{t("Save your changes before testing.")}</p>}
+                <p className="text-xs text-muted">{t("Nothing is sent to Instagram.")}</p>
               </div>
 
               {row.test?.kind === "used" && (
                 <div role="status" className="space-y-1 rounded border border-border p-3 text-xs">
                   <p className="font-medium text-success">{t("The agent answered.")}</p>
-                  {row.test.dm && <p className="text-muted">DM: {row.test.dm}</p>}
+                  {row.test.dm && <p className="whitespace-pre-wrap text-muted">DM: {row.test.dm}</p>}
                   {row.test.publicReply && <p className="text-muted">{t("Public reply")}: {row.test.publicReply}</p>}
                 </div>
               )}
