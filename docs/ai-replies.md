@@ -1,10 +1,29 @@
+# AI replies
+
+Each Instagram account chooses who writes its replies, in **Settings → AI replies**:
+
+- **Built-in AI**: OpenReply calls the AI provider directly with the client's own API key. No n8n needed.
+- **n8n agent**: OpenReply calls an n8n workflow (described below), for flows that need extra steps such as looking up stock or a CRM.
+
+Both use the same campaign switch (**Dynamic reply with AI**), the same fallback to the fixed texts and the same DM Logs.
+
+## Built-in AI
+
+1. In **Settings → AI replies**, pick **Built-in AI** on the account.
+2. Choose the provider (OpenRouter, OpenAI, Anthropic or Google Gemini), paste the client's API key and write the model id (for example `openai/gpt-4o-mini` on OpenRouter). The key is stored encrypted and never shown again; paste a new one to replace it.
+3. Write the **business instructions**: what it sells, prices, tone, what it must never say. OpenReply always adds its own rules after them (JSON format, length limits, `{link}`, no links in public, skip spam), so the instructions can't switch those off.
+4. Save, write an example comment and use **Generate preview**. Nothing is sent to Instagram.
+5. Turn the account on and enable **Dynamic reply with AI** in the campaign.
+
+Each account uses only its own key, so each client pays for their own AI. Provider addresses are fixed in the code. Errors from the provider are stored without the key. Anthropic models ignore the creativity setting (their API no longer accepts it).
+
 # AI replies with n8n
 
 A campaign can ask an n8n workflow to write the DM and the public comment reply for each comment, instead of sending the same fixed text to everyone. The fixed texts you write in the campaign stay as the fallback: if the agent is down, slow or answers something invalid, OpenReply sends them as before.
 
 ## How it is isolated per client
 
-The agent is configured **per Instagram account**, in **Settings → AI agent (n8n)**:
+The agent is configured **per Instagram account**, in **Settings → AI replies**:
 
 - each account has its own webhook URL and its own signing secret;
 - a campaign only calls the agent of the account it belongs to;
@@ -15,7 +34,7 @@ OpenReply never sends Instagram tokens, API keys or any other secret to n8n.
 ## Set it up
 
 1. In n8n, create a workflow that starts with a **Webhook** node (method `POST`, respond with **Respond to Webhook**). Copy its production URL. It must be `https://`.
-2. In OpenReply, **Settings → AI agent (n8n)**, paste the URL on the account, save and copy the signing secret it shows. It is shown only once; use **Regenerate secret** if you lose it.
+2. In OpenReply, **Settings → AI replies**, paste the URL on the account, save and copy the signing secret it shows. It is shown only once; use **Regenerate secret** if you lose it.
 3. Store the secret in n8n (a credential or an environment variable) and verify the signature (below).
 4. Turn the account's agent on and use **Test connection**. It sends a test request with `"test": true`.
 5. In the campaign, turn on **Dynamic reply with AI**.

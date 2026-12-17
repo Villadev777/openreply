@@ -1,6 +1,6 @@
 # Spec Delta: IA integrada en OpenReply — V2
 
-Status: approved (respuestas del 2026-12-17 incorporadas)
+Status: implemented (pending end-to-end test with OpenRouter)
 
 Cambio sobre [SPEC-respuestas-dinamicas.md](SPEC-respuestas-dinamicas.md) (V1, desplegada
 en openreply.brandora.space con la imagen `openreply-app:ia`). Implementa el punto
