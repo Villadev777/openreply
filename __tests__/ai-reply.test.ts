@@ -279,3 +279,12 @@ describe("resolveBuiltin", () => {
     expect(resolveBuiltin(on, { ...account, aiModel: "  " })).toBeNull();
   });
 });
+
+describe("parseAiReply openingDm", () => {
+  it("accepts an opening DM up to 600 characters", () => {
+    expect(parseAiReply({ dm: "x", openingDm: "hola" })).toEqual({ kind: "used", dm: "x", publicReply: null, openingDm: "hola" });
+  });
+  it("rejects an opening DM over 600 characters", () => {
+    expect(parseAiReply({ dm: "x", openingDm: "a".repeat(601) }).kind).toBe("fallback");
+  });
+});

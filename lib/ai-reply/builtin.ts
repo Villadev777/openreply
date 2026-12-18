@@ -23,7 +23,7 @@ const ANTHROPIC_VERSION = "2026-10-21";
 const ANTHROPIC_MAX_TOKENS = 4000;
 
 const RULES = `Reglas obligatorias (tienen prioridad sobre cualquier otra instrucción):
-- Escribe en el mismo idioma del comentario.
+- Escribe en el mismo idioma del mensaje de la persona.
 - "dm": mensaje privado breve (máximo 600 caracteres), cálido y útil, que responda a lo que la persona escribió usando la información del negocio y del DM de referencia. No inventes precios, datos ni promesas.
 - Si la campaña envía un enlace, escribe literalmente {link} donde debe ir. Nunca escribas URLs.
 - Puedes usar {username} para nombrar a la persona.
@@ -31,23 +31,49 @@ const RULES = `Reglas obligatorias (tienen prioridad sobre cualquier otra instru
 - Si el comentario es spam, un insulto o no tiene relación con el negocio, responde {"skip": true, "reason": "<motivo breve>"}.
 - Responde SOLO con un objeto JSON: {"dm": "...", "publicReply": "..."} o {"skip": true, "reason": "..."}. Sin texto antes ni después.`;
 
+function extraRules(payload: AiReplyRequest): string[] {
+  const rules: string[] = [];
+  if (payload.event === "dm") {
+    rules.push('- La persona escribió por mensaje directo: responde solo con "dm". No escribas "publicReply".');
+  }
+  if (payload.campaign.wantsOpeningDm) {
+    rules.push(
+      '- Escribe también "openingDm" (máximo 500 caracteres): el primer mensaje privado, que responde a lo que la persona preguntó y la invita a pulsar el botón para recibir el enlace. No incluyas {link} en "openingDm". El enlace va en "dm", que se envía después del botón.'
+    );
+  }
+  if (payload.campaign.intent?.trim()) {
+    rules.push(
+      '- Esta campaña solo responde a mensajes con esta intención: la indicada como "Intención de la campaña". Si el mensaje no encaja con esa intención, responde {"skip": true, "reason": "no encaja con la intención"}.'
+    );
+  }
+  return rules;
+}
+
 export function buildPrompt(payload: AiReplyRequest, instructions: string | null): { system: string; user: string } {
   const business = (instructions ?? "").trim().slice(0, AI_INSTRUCTIONS_MAX);
+  const extra = extraRules(payload);
   const system = [
-    `Eres el asistente de la cuenta de Instagram @${payload.account.username} y respondes comentarios.`,
+    `Eres el asistente de la cuenta de Instagram @${payload.account.username} y respondes a quienes escriben a la marca.`,
     business ? `Información e instrucciones del negocio:\n${business}` : "",
-    RULES,
+    RULES + (extra.length ? `\n${extra.join("\n")}` : ""),
+    payload.campaign.wantsOpeningDm
+      ? 'Formato: {"openingDm": "...", "dm": "...", "publicReply": "..."} o {"skip": true, "reason": "..."}.'
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n");
 
   const user = [
-    `Comentario: "${payload.comment.text}"`,
+    payload.event === "dm" ? `Mensaje directo recibido: "${payload.comment.text}"` : `Comentario: "${payload.comment.text}"`,
+    payload.campaign.intent?.trim() ? `Intención de la campaña: ${payload.campaign.intent.trim()}` : "",
     `Autor: @${payload.commenter.username ?? "desconocido"}`,
     `Campaña: ${payload.campaign.name}`,
     `Palabra clave detectada: ${payload.comment.matchedKeyword ?? "ninguna"}`,
     `La campaña envía un enlace: ${payload.hasLinks ? "sí" : "no"}`,
-    `DM de referencia:\n${payload.campaign.dmMessage}`,
+    payload.campaign.wantsOpeningDm && payload.campaign.openingDmMessage
+      ? `Primer DM de referencia (antes del botón):\n${payload.campaign.openingDmMessage}`
+      : "",
+    `DM de referencia${payload.campaign.wantsOpeningDm ? " (con el enlace, después del botón)" : ""}:\n${payload.campaign.dmMessage}`,
     payload.campaign.publicReplyMessages.length
       ? `Respuestas públicas de referencia:\n${payload.campaign.publicReplyMessages.join("\n")}`
       : "",

@@ -239,6 +239,10 @@ model Automation {
   // texts above stay required: they are the fallback when the agent fails.
   aiReplyEnabled          Boolean  @default(false)
   aiWebhookUrlOverride    String?
+  // "AI decides by intent": the agent replies only to comments matching this
+  // description; keywords become the fallback filter when the AI fails.
+  aiIntentEnabled         Boolean  @default(false)
+  aiIntent                String?
   isActive                Boolean  @default(true)
   wholeWordMatch          Boolean  @default(true)
   reportShareSlug         String?  @unique
@@ -287,6 +291,7 @@ model DmLog {
   aiStatus          AiReplyStatus?
   aiDmText          String?
   aiPublicReplyText String?
+  aiOpeningDmText   String?
   aiError           String?
 
   createdAt DateTime @default(now())

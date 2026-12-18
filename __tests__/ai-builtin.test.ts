@@ -57,6 +57,36 @@ describe("buildPrompt", () => {
   });
 });
 
+describe("buildPrompt for the whole campaign", () => {
+  it("asks for an opening DM without the link when the campaign has one", () => {
+    const { system, user } = buildPrompt(
+      { ...payload, campaign: { ...payload.campaign, wantsOpeningDm: true, openingDmMessage: "¿Quieres el catálogo?" } },
+      null
+    );
+    expect(system).toContain('"openingDm"');
+    expect(user).toContain("¿Quieres el catálogo?");
+  });
+
+  it("does not ask for an opening DM otherwise", () => {
+    expect(buildPrompt(payload, null).system).not.toContain('"openingDm"');
+  });
+
+  it("tells the model to skip anything outside the campaign intent", () => {
+    const { system, user } = buildPrompt(
+      { ...payload, campaign: { ...payload.campaign, intent: "pregunta por precios o envíos" } },
+      null
+    );
+    expect(user).toContain("pregunta por precios o envíos");
+    expect(system).toMatch(/intención/i);
+  });
+
+  it("describes a direct message as a DM and asks for no public reply", () => {
+    const { system, user } = buildPrompt({ ...payload, event: "dm" }, null);
+    expect(user).toMatch(/Mensaje directo/);
+    expect(system).toMatch(/no escribas "publicReply"/i);
+  });
+});
+
 describe("requestBuiltinReply", () => {
   it.each(["OPENAI", "GEMINI", "OPENROUTER"] as const)("%s: OpenAI-compatible request with the key only in Authorization", async (provider) => {
     const fetchImpl = vi.fn().mockResolvedValue(openAiAnswer('{"dm":"Cuesta 49 USD: {link}","publicReply":"Te escribí"}'));
@@ -97,6 +127,16 @@ describe("requestBuiltinReply", () => {
   it("adds {link} when the campaign has a link and the model forgot it", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(openAiAnswer('{"dm":"Cuesta 49 USD"}'));
     expect(await call("OPENROUTER", fetchImpl)).toEqual({ kind: "used", dm: "Cuesta 49 USD {link}", publicReply: null });
+  });
+
+  it("returns the opening DM when the model writes one", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(openAiAnswer('{"openingDm":"¡Sí hacemos envíos! ¿Te paso el catálogo?","dm":"Aquí va {link}"}'));
+    expect(await call("OPENROUTER", fetchImpl)).toEqual({
+      kind: "used",
+      dm: "Aquí va {link}",
+      publicReply: null,
+      openingDm: "¡Sí hacemos envíos! ¿Te paso el catálogo?",
+    });
   });
 
   it("passes skip through", async () => {

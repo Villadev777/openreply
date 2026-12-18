@@ -12,13 +12,16 @@ import { createHmac } from "node:crypto";
 export const AI_LIMITS = {
   dm: 1000,
   publicReply: 300,
+  /** Instagram button template text is capped at 640; keep room for safety. */
+  openingDm: 600,
   reason: 500,
   error: 500,
   timeoutMs: 10_000,
 } as const;
 
 export type AiReplyRequest = {
-  event: "comment";
+  /** "dm": a direct message that matched the campaign; publicReply is ignored. */
+  event: "comment" | "dm";
   /** Set by "Test connection": the agent should answer normally; nothing is sent to Instagram. */
   test?: true;
   campaign: {
@@ -27,6 +30,11 @@ export type AiReplyRequest = {
     goal: string | null;
     dmMessage: string;
     publicReplyMessages: string[];
+    /** The campaign sends a first DM with a button before the link: write `openingDm`. */
+    wantsOpeningDm?: boolean;
+    openingDmMessage?: string | null;
+    /** Reply only to messages matching this intent; answer skip otherwise. */
+    intent?: string | null;
   };
   comment: { id: string; text: string; matchedKeyword: string | null };
   commenter: { id: string; username: string | null };
@@ -36,7 +44,7 @@ export type AiReplyRequest = {
 };
 
 export type AiReplyResult =
-  | { kind: "used"; dm: string | null; publicReply: string | null }
+  | { kind: "used"; dm: string | null; publicReply: string | null; openingDm?: string | null }
   | { kind: "skip"; reason: string | null }
   | { kind: "fallback"; error: string };
 
@@ -100,10 +108,18 @@ export function parseAiReply(raw: unknown): AiReplyResult {
   const publicReply = readText(body.publicReply, "publicReply", AI_LIMITS.publicReply);
   if (!publicReply.ok) return fallback(publicReply.error);
 
-  if (dm.text === null && publicReply.text === null) {
+  const openingDm = readText(body.openingDm, "openingDm", AI_LIMITS.openingDm);
+  if (!openingDm.ok) return fallback(openingDm.error);
+
+  if (dm.text === null && publicReply.text === null && openingDm.text === null) {
     return fallback("agent returned no dm or publicReply");
   }
-  return { kind: "used", dm: dm.text, publicReply: publicReply.text };
+  return {
+    kind: "used",
+    dm: dm.text,
+    publicReply: publicReply.text,
+    ...(openingDm.text !== null ? { openingDm: openingDm.text } : {}),
+  };
 }
 
 export async function requestAiReply({
