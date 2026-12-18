@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import AccountSelect, { type AccountOption } from "@/components/account-select";
 import PostPicker from "@/components/post-picker";
 import CampaignPreview, { type PreviewTab } from "@/components/campaign-preview";
+import CampaignAiPanel from "@/components/campaign-ai-panel";
 import { readCache, writeCache } from "@/lib/client-cache";
 import {
   IMPORT_QUEUE_KEY,
@@ -26,7 +27,7 @@ import {
 } from "@/lib/import-queue";
 
 type TriggerScope = "specific" | "any" | "next";
-type MatchMode = "specific" | "any";
+type MatchMode = "specific" | "any" | "intent";
 
 interface LoadedCampaign {
   id: string;
@@ -55,6 +56,8 @@ interface LoadedCampaign {
   publicReplyMessages: string[];
   aiReplyEnabled?: boolean;
   aiWebhookUrlOverride?: string | null;
+  aiIntentEnabled?: boolean;
+  aiIntent?: string | null;
   isActive: boolean;
   instagramAccountId: string;
   trackedLinks?: { destinationUrl: string; label?: string | null }[];
@@ -180,6 +183,7 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [dmMessage, setDmMessage] = useState("");
   const [aiReplyEnabled, setAiReplyEnabled] = useState(false);
   const [aiWebhookUrlOverride, setAiWebhookUrlOverride] = useState("");
+  const [aiIntent, setAiIntent] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
   const [trackedDestinationUrl, setTrackedDestinationUrl] = useState("");
   const [linkButtonLabel, setLinkButtonLabel] = useState("Open link");
@@ -269,7 +273,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         );
         setPostId(c.postId);
         setPostUrl(c.postUrl);
-        setMatchMode(c.matchAnyWord ? "any" : "specific");
+        setMatchMode(c.aiIntentEnabled ? "intent" : c.matchAnyWord ? "any" : "specific");
+        setAiIntent(c.aiIntent ?? "");
         setKeywordText(c.keywords.join(", "));
         setWholeWordMatch(c.wholeWordMatch ?? true);
         setDmTriggerEnabled(c.dmTriggerEnabled ?? false);
@@ -407,6 +412,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       return setError(t("Pick a post or reel to trigger the campaign."));
     if (matchMode === "specific" && keywords.length === 0)
       return setError(t("Add at least one keyword, or switch to any word."));
+    if (matchMode === "intent" && !aiIntent.trim())
+      return setError(t("Describe which comments the AI should answer."));
     if (!dmMessage.trim()) return setError(t("Add the DM with the link."));
     if (aiReplyEnabled && aiWebhookUrlOverride.trim() && !aiWebhookUrlOverride.trim().startsWith("https://"))
       return setError(t("The n8n webhook URL must start with https://"));
@@ -427,8 +434,11 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       wholeWordMatch,
       dmTriggerEnabled,
       dmMessage,
-      aiReplyEnabled,
+      // Intent mode needs the campaign AI: the AI is what decides.
+      aiReplyEnabled: aiReplyEnabled || matchMode === "intent",
       aiWebhookUrlOverride: aiReplyEnabled ? aiWebhookUrlOverride.trim() || null : null,
+      aiIntentEnabled: matchMode === "intent",
+      aiIntent: matchMode === "intent" ? aiIntent.trim() : null,
       openingDmEnabled,
       openingDmMessage: openingDmEnabled ? openingDmMessage : null,
       openingDmButtonLabel: openingDmEnabled ? openingDmButtonLabel : null,
@@ -754,6 +764,44 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           >
             {t("any word")}
           </Radio>
+          <Radio
+            checked={matchMode === "intent"}
+            onSelect={() => {
+              setMatchMode("intent");
+              setAiReplyEnabled(true);
+            }}
+          >
+            {t("what the AI decides (by intent)")}
+          </Radio>
+          {matchMode === "intent" && (
+            <div className="space-y-2">
+              <label htmlFor="ai-intent" className="text-xs font-medium text-foreground">
+                {t("Which comments should the AI answer?")}
+              </label>
+              <textarea
+                id="ai-intent"
+                value={aiIntent}
+                onChange={(e) => setAiIntent(e.target.value)}
+                placeholder={t("e.g. asks about prices, the catalog or shipping")}
+                rows={2}
+                maxLength={500}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
+              />
+              <label htmlFor="ai-intent-keywords" className="text-xs font-medium text-foreground">
+                {t("Backup keywords (optional)")}
+              </label>
+              <input
+                id="ai-intent-keywords"
+                value={keywordText}
+                onChange={(e) => setKeywordText(e.target.value)}
+                placeholder={t("Enter a word or multiple")}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+              />
+              <p className="text-xs text-muted">
+                {t("If the AI fails, only comments with these words get the fixed texts. Very short or emoji-only comments are not sent to the AI, and at most 200 an hour are.")}
+              </p>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
             <span className="text-sm text-foreground">
               {t("also reply when someone DMs")}{" "}
@@ -825,6 +873,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               <p className="text-xs text-muted">
                 {t("One is picked at random each time, so replies don't look identical.")}
               </p>
+              {aiReplyEnabled && (
+                <p className="text-xs text-accent">{t("The AI writes this text. This one is used if it fails.")}</p>
+              )}
             </div>
           )}
         </Section>
@@ -855,6 +906,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
                   className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
                   maxLength={64}
                 />
+                {aiReplyEnabled && (
+                <p className="text-xs text-accent">{t("The AI writes this text. This one is used if it fails.")}</p>
+              )}
               </div>
             )}
           </div>
@@ -899,32 +953,39 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               <div>
                 <span className="text-sm text-foreground">{t("Dynamic reply with AI")}</span>
                 <p className="text-xs text-muted">
-                  {t("The account's n8n agent writes the DM and the public reply. The texts below are the fallback.")}
+                  {t("The account's AI writes this campaign's replies. The texts below are the fallback if it fails.")}
                 </p>
               </div>
               <Toggle
                 on={aiReplyEnabled}
                 label={t("Dynamic reply with AI")}
-                onToggle={() => setAiReplyEnabled(!aiReplyEnabled)}
+                onToggle={() => {
+                  // Intent mode cannot run without the AI: fall back to keywords.
+                  if (aiReplyEnabled && matchMode === "intent") setMatchMode("specific");
+                  setAiReplyEnabled(!aiReplyEnabled);
+                }}
               />
             </div>
             {aiReplyEnabled && (
-              <div className="space-y-1.5 border-t border-border pt-2">
-                <label htmlFor="ai-webhook-override" className="text-xs font-medium text-foreground">
-                  {t("Webhook for this campaign (optional)")}
-                </label>
-                <input
-                  id="ai-webhook-override"
-                  type="url"
-                  value={aiWebhookUrlOverride}
-                  onChange={(e) => setAiWebhookUrlOverride(e.target.value)}
-                  placeholder="https://n8n.example.com/webhook/..."
-                  className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
-                />
-                <p className="text-xs text-muted">
-                  {t("Leave empty to use the agent set for this account in Settings. It is signed with that account's secret.")}
-                </p>
-              </div>
+              <CampaignAiPanel
+                accountId={selectedAccountId}
+                campaignId={mode === "edit" ? campaignId : undefined}
+                draft={{
+                  name: name.trim(),
+                  dmMessage,
+                  publicReplyMessages: publicReplyMessages.map((m) => m.trim()).filter(Boolean),
+                  keywords,
+                }}
+                publicReplyEnabled={publicReplyEnabled}
+                webhookOverride={aiWebhookUrlOverride}
+                onWebhookOverride={setAiWebhookUrlOverride}
+                onUseReply={(text) => {
+                  setPublicReplyEnabled(true);
+                  setPublicReplyMessages((prev) => [...prev.filter((m) => m.trim()), text].slice(0, 10));
+                }}
+                onUseKeywords={(words) => setKeywordText(words.join(", "))}
+                onUseDm={setDmMessage}
+              />
             )}
           </div>
           <div className="rounded-lg border border-border p-3 space-y-2">
@@ -937,6 +998,9 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
               className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none resize-none"
               maxLength={1000}
             />
+            {aiReplyEnabled && (
+              <p className="text-xs text-accent">{t("The AI writes this text. This one is used if it fails.")}</p>
+            )}
             {linkOpen ? (
               <div className="space-y-2">
                 <input
