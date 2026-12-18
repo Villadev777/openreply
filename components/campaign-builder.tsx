@@ -697,6 +697,49 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           )}
         </div>
 
+        <Section title={t("AI replies")}>
+          <div className="rounded-lg border border-border p-3 space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <span className="text-sm text-foreground">{t("Use AI in this whole campaign")}</span>
+                <p className="text-xs text-muted">
+                  {t("It writes the opening DM, the DM with the link, the public reply and the reply to DMs. The texts you write below are the fallback if it fails.")}
+                </p>
+              </div>
+              <Toggle
+                on={aiReplyEnabled}
+                label={t("Use AI in this whole campaign")}
+                onToggle={() => {
+                  // Intent mode cannot run without the AI: fall back to keywords.
+                  if (aiReplyEnabled && matchMode === "intent") setMatchMode("specific");
+                  setAiReplyEnabled(!aiReplyEnabled);
+                }}
+              />
+            </div>
+            {aiReplyEnabled && (
+              <CampaignAiPanel
+                accountId={selectedAccountId}
+                campaignId={mode === "edit" ? campaignId : undefined}
+                draft={{
+                  name: name.trim(),
+                  dmMessage,
+                  publicReplyMessages: publicReplyMessages.map((m) => m.trim()).filter(Boolean),
+                  keywords,
+                }}
+                publicReplyEnabled={publicReplyEnabled}
+                webhookOverride={aiWebhookUrlOverride}
+                onWebhookOverride={setAiWebhookUrlOverride}
+                onUseReply={(text) => {
+                  setPublicReplyEnabled(true);
+                  setPublicReplyMessages((prev) => [...prev.filter((m) => m.trim()), text].slice(0, 10));
+                }}
+                onUseKeywords={(words) => setKeywordText(words.join(", "))}
+                onUseDm={setDmMessage}
+              />
+            )}
+          </div>
+        </Section>
+
         <Section title={t("When someone comments on")}>
           <Radio
             checked={triggerScope === "specific"}
@@ -948,46 +991,6 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         </Section>
 
         <Section title={t("And then, they will get")}>
-          <div className="rounded-lg border border-border p-3 space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <span className="text-sm text-foreground">{t("Dynamic reply with AI")}</span>
-                <p className="text-xs text-muted">
-                  {t("The account's AI writes this campaign's replies. The texts below are the fallback if it fails.")}
-                </p>
-              </div>
-              <Toggle
-                on={aiReplyEnabled}
-                label={t("Dynamic reply with AI")}
-                onToggle={() => {
-                  // Intent mode cannot run without the AI: fall back to keywords.
-                  if (aiReplyEnabled && matchMode === "intent") setMatchMode("specific");
-                  setAiReplyEnabled(!aiReplyEnabled);
-                }}
-              />
-            </div>
-            {aiReplyEnabled && (
-              <CampaignAiPanel
-                accountId={selectedAccountId}
-                campaignId={mode === "edit" ? campaignId : undefined}
-                draft={{
-                  name: name.trim(),
-                  dmMessage,
-                  publicReplyMessages: publicReplyMessages.map((m) => m.trim()).filter(Boolean),
-                  keywords,
-                }}
-                publicReplyEnabled={publicReplyEnabled}
-                webhookOverride={aiWebhookUrlOverride}
-                onWebhookOverride={setAiWebhookUrlOverride}
-                onUseReply={(text) => {
-                  setPublicReplyEnabled(true);
-                  setPublicReplyMessages((prev) => [...prev.filter((m) => m.trim()), text].slice(0, 10));
-                }}
-                onUseKeywords={(words) => setKeywordText(words.join(", "))}
-                onUseDm={setDmMessage}
-              />
-            )}
-          </div>
           <div className="rounded-lg border border-border p-3 space-y-2">
             <span className="text-sm text-foreground">{t("a DM with a link")}</span>
             <textarea

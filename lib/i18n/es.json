@@ -540,5 +540,7 @@
   "If the AI fails, only comments with these words get the fixed texts. Very short or emoji-only comments are not sent to the AI, and at most 200 an hour are.": "Si la IA falla, solo los comentarios con estas palabras reciben los textos fijos. Los comentarios muy cortos o solo con emojis no se envían a la IA, y como máximo se envían 200 por hora.",
   "Describe which comments the AI should answer.": "Describe qué comentarios debe responder la IA.",
   "The account's AI writes this campaign's replies. The texts below are the fallback if it fails.": "La IA de la cuenta escribe las respuestas de esta campaña. Los textos de abajo son el respaldo si falla.",
-  "The AI writes this text. This one is used if it fails.": "La IA escribe este texto. Esto se usa si falla."
+  "The AI writes this text. This one is used if it fails.": "La IA escribe este texto. Esto se usa si falla.",
+  "Use AI in this whole campaign": "Usar IA en toda esta campaña",
+  "It writes the opening DM, the DM with the link, the public reply and the reply to DMs. The texts you write below are the fallback if it fails.": "Escribe el DM inicial, el DM con el enlace, la respuesta pública y la respuesta a los DMs. Los textos que escribas abajo son el respaldo si falla."
 }

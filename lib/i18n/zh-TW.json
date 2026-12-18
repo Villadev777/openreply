@@ -540,5 +540,7 @@
   "If the AI fails, only comments with these words get the fixed texts. Very short or emoji-only comments are not sent to the AI, and at most 200 an hour are.": "如果 AI 失敗，只有包含這些字詞的留言會收到固定文字。非常短或只有表情符號的留言不會送給 AI，每小時最多送出 200 則。",
   "Describe which comments the AI should answer.": "請描述 AI 應該回覆哪些留言。",
   "The account's AI writes this campaign's replies. The texts below are the fallback if it fails.": "帳號的 AI 會撰寫此活動的回覆。下方文字是 AI 失敗時的備用內容。",
-  "The AI writes this text. This one is used if it fails.": "此文字由 AI 撰寫，AI 失敗時才會使用這段。"
+  "The AI writes this text. This one is used if it fails.": "此文字由 AI 撰寫，AI 失敗時才會使用這段。",
+  "Use AI in this whole campaign": "在整個活動中使用 AI",
+  "It writes the opening DM, the DM with the link, the public reply and the reply to DMs. The texts you write below are the fallback if it fails.": "撰寫開場私訊、附連結的私訊、公開回覆以及私訊回覆。你在下方填寫的文字是 AI 失敗時的備用內容。"
 }

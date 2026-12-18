@@ -540,5 +540,7 @@
   "If the AI fails, only comments with these words get the fixed texts. Very short or emoji-only comments are not sent to the AI, and at most 200 an hour are.": "Если ИИ не сработает, фиксированные тексты получат только комментарии с этими словами. Очень короткие комментарии или только эмодзи не отправляются ИИ, и отправляется не более 200 в час.",
   "Describe which comments the AI should answer.": "Опишите, на какие комментарии должен отвечать ИИ.",
   "The account's AI writes this campaign's replies. The texts below are the fallback if it fails.": "ИИ аккаунта пишет ответы этой кампании. Тексты ниже используются, если он не сработает.",
-  "The AI writes this text. This one is used if it fails.": "Этот текст пишет ИИ. Этот вариант используется, если он не сработает."
+  "The AI writes this text. This one is used if it fails.": "Этот текст пишет ИИ. Этот вариант используется, если он не сработает.",
+  "Use AI in this whole campaign": "Использовать ИИ во всей кампании",
+  "It writes the opening DM, the DM with the link, the public reply and the reply to DMs. The texts you write below are the fallback if it fails.": "Пишет первое сообщение, сообщение со ссылкой, публичный ответ и ответы на сообщения. Тексты ниже используются, если он не сработает."
 }
