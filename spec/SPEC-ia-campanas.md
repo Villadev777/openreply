@@ -1,6 +1,6 @@
 # Spec Delta: IA en toda la campaña — V3
 
-Status: approved (2026-12-17)
+Status: implemented (pending deploy and browser check)
 
 Cambio sobre [SPEC-ia-integrada.md](SPEC-ia-integrada.md) (V2, desplegada). Origen: análisis
 del editor de campañas del 2026-12-17.

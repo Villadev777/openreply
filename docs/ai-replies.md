@@ -7,6 +7,27 @@ Each Instagram account chooses who writes its replies, in **Settings → AI repl
 
 Both use the same campaign switch (**Dynamic reply with AI**), the same fallback to the fixed texts and the same DM Logs.
 
+## What the AI writes in a campaign
+
+With **Dynamic reply with AI** on, the AI writes, for each comment or DM:
+
+- the **opening DM** (if the campaign has one): it answers the question and invites the person to tap the button. The button label stays yours, and the link only goes in the DM after the button;
+- the **DM with the link**;
+- the **public reply** under the post (only when "reply to their comments under the post" is on);
+- the reply to a **DM that triggers the campaign** (when "also reply when someone DMs these words" is on).
+
+Every text you write in the editor is the fallback, used when the AI fails. The editor marks them, can preview what the AI would send for a saved campaign, and, with the built-in AI, can **Suggest with AI**: public replies, keywords and a better DM, added to the form and saved only when you save.
+
+### AI decides by intent
+
+Instead of keywords, a campaign can describe which comments it answers ("asks about prices, the catalog or shipping"). The AI answers comments that match and skips the rest (shown as **Skipped by AI** in DM logs). Safety rules:
+
+- if the AI fails, only comments with the **backup keywords** get the fixed texts; with no backup keywords nothing is sent. "Any word" is never used as a fallback;
+- comments with fewer than 3 letters (emoji-only, "ok") are not sent to the AI;
+- at most 200 comments per campaign per hour go to the AI; past that, the backup keywords decide.
+
+Incoming DMs still trigger a campaign by its keywords.
+
 ## Built-in AI
 
 1. In **Settings → AI replies**, pick **Built-in AI** on the account.
@@ -61,7 +82,10 @@ Body:
     "name": "Price list",
     "goal": null,
     "dmMessage": "Here is the price list: {link}",
-    "publicReplyMessages": ["Sent you a DM!"]
+    "publicReplyMessages": ["Sent you a DM!"],
+    "wantsOpeningDm": false,
+    "openingDmMessage": null,
+    "intent": null
   },
   "comment": { "id": "1789...", "text": "How much is it?", "matchedKeyword": "price" },
   "commenter": { "id": "1784...", "username": "maria.r" },
@@ -71,7 +95,7 @@ Body:
 }
 ```
 
-`test` is only present on **Test connection**. `campaign.dmMessage` and `publicReplyMessages` are the fixed texts: give them to your model as tone and content reference.
+`event` is `"comment"` or `"dm"` (a DM that triggered the campaign: answer only `dm`). `wantsOpeningDm` asks for an `openingDm` too, with `openingDmMessage` as its reference. When `intent` is set, answer `skip` for anything that does not match it. `test` is only present on **Test connection**. `campaign.dmMessage` and `publicReplyMessages` are the fixed texts: give them to your model as tone and content reference.
 
 ## Response
 
@@ -82,7 +106,8 @@ Body:
 | Field | Rules |
 |---|---|
 | `dm` | Optional string, up to 1000 characters. Replaces the campaign DM. Keep `{link}` if the campaign has a tracked link. |
-| `publicReply` | Optional string, up to 300 characters. Replaces the public comment reply. Only posted when the campaign has public replies turned on. |
+| `publicReply` | Optional string, up to 300 characters. Replaces the public comment reply. Only posted when the campaign has public replies turned on. Ignored for `event: "dm"`. |
+| `openingDm` | Optional string, up to 600 characters, without `{link}`. Replaces the opening DM sent before the button. |
 | `skip` | `true` to not answer this comment at all (spam, insults, off-topic). |
 | `reason` | Optional, shown in DM logs when `skip` is `true`. |
 
@@ -120,4 +145,4 @@ If the check fails, answer with an error status: OpenReply then uses the fixed t
 
 ## Not covered yet
 
-AI replies apply to comment campaigns. Incoming DMs, story replies, follow-up and follow-gate messages still use their fixed texts, and the agent can't choose which links to send.
+Story replies, follow-up and follow-gate messages still use their fixed texts, the AI can't hold a conversation in the inbox, and it can't choose which links to send.
