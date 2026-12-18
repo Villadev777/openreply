@@ -4,7 +4,7 @@ import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { decryptToken, encryptToken } from "@/lib/meta/oauth";
 import { isValidAgentUrl, requestAiReply, type AiReplyRequest } from "@/lib/ai-reply/client";
-import { AI_INSTRUCTIONS_MAX, requestBuiltinReply } from "@/lib/ai-reply/builtin";
+import { AI_INSTRUCTIONS_MAX, requestBuiltinReply, requestSuggestions } from "@/lib/ai-reply/builtin";
 import { ConnectionError, readBody, withZernioManagement } from "@/lib/zernio/route-handler";
 import type { WorkspaceContext } from "@/lib/workspace-access";
 
@@ -36,9 +36,17 @@ const putSchema = z.object({
 });
 const postSchema = z.object({
   accountId,
-  action: z.enum(["regenerate", "test"]),
+  action: z.enum(["regenerate", "test", "suggest"]),
   commentText: z.string().trim().min(1).max(2000).optional(),
   automationId: z.string().min(1).optional(),
+  draft: z
+    .object({
+      name: z.string().trim().max(200),
+      dmMessage: z.string().trim().max(1000),
+      publicReplyMessages: z.array(z.string().max(300)).max(20),
+      keywords: z.array(z.string().max(100)).max(50),
+    })
+    .optional(),
 });
 
 function newSecret(): string {
@@ -144,6 +152,26 @@ export const POST = withZernioManagement(async (context, request) => {
     return NextResponse.json({ success: true, data: { secret } });
   }
 
+  if (input.action === "suggest") {
+    if (!input.draft) throw new ConnectionError("Nothing to improve yet.");
+    if (account.aiEngine !== "BUILTIN") {
+      throw new ConnectionError("Suggestions need the built-in AI. Set it up in Settings → AI replies.");
+    }
+    if (!account.aiProvider || !account.aiApiKey || !account.aiModel) {
+      throw new ConnectionError("Choose a provider, paste the API key and choose a model first.");
+    }
+    const answer = await requestSuggestions({
+      provider: account.aiProvider,
+      apiKey: decryptToken(account.aiApiKey),
+      model: account.aiModel,
+      instructions: account.aiInstructions,
+      username: account.username,
+      draft: input.draft,
+    });
+    if (answer.kind === "error") throw new ConnectionError(`The AI could not suggest anything: ${answer.error}`, 502);
+    return NextResponse.json({ success: true, data: { suggestions: answer.suggestions } });
+  }
+
   let campaign: AiReplyRequest["campaign"] = {
     id: "test",
     name: "Test connection",
@@ -163,16 +191,26 @@ export const POST = withZernioManagement(async (context, request) => {
         dmMessage: true,
         publicReplyMessages: true,
         postUrl: true,
+        openingDmEnabled: true,
+        openingDmMessage: true,
+        openingDmButtonLabel: true,
+        aiIntentEnabled: true,
+        aiIntent: true,
         _count: { select: { trackedLinks: true } },
       },
     });
     if (!automation) throw new ConnectionError("Campaign not found.", 404);
+    const wantsOpeningDm =
+      automation.openingDmEnabled && Boolean(automation.openingDmMessage) && Boolean(automation.openingDmButtonLabel);
     campaign = {
       id: automation.id,
       name: automation.name,
       goal: automation.goal,
       dmMessage: automation.dmMessage,
       publicReplyMessages: automation.publicReplyMessages,
+      wantsOpeningDm,
+      openingDmMessage: wantsOpeningDm ? automation.openingDmMessage : null,
+      intent: automation.aiIntentEnabled && automation.aiIntent?.trim() ? automation.aiIntent : null,
     };
     hasLinks = automation._count.trackedLinks > 0;
     postUrl = automation.postUrl;

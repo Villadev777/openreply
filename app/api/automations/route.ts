@@ -26,6 +26,7 @@ import {
 export const dynamic = "force-dynamic";
 
 // Optional per-campaign n8n webhook. Always signed with the campaign account's secret.
+const aiIntent = z.string().trim().max(500).optional().nullable();
 const aiWebhookUrlOverride = z
   .string()
   .max(2000)
@@ -81,6 +82,8 @@ const createAutomationSchema = z
     wholeWordMatch: z.boolean().optional().default(true),
     aiReplyEnabled: z.boolean().optional().default(false),
     aiWebhookUrlOverride,
+    aiIntentEnabled: z.boolean().optional().default(false),
+    aiIntent,
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
@@ -88,7 +91,7 @@ const createAutomationSchema = z
     { message: "Choose which post(s) trigger the campaign", path: ["postId"] }
   )
   // And it must match either specific words or any word.
-  .refine((d) => d.matchAnyWord || d.keywords.length >= 1, {
+  .refine((d) => d.matchAnyWord || d.keywords.length >= 1 || (d.aiReplyEnabled && d.aiIntentEnabled), {
     message: "Add at least one keyword, or match any word",
     path: ["keywords"],
   })
@@ -99,7 +102,11 @@ const createAutomationSchema = z
       (Boolean(d.openingDmMessage?.trim()) &&
         Boolean(d.openingDmButtonLabel?.trim())),
     { message: "Opening DM needs a message and a button label", path: ["openingDmMessage"] }
-  );
+  )
+  .refine((d) => !d.aiIntentEnabled || (d.aiReplyEnabled && Boolean(d.aiIntent?.trim())), {
+    message: "Intent mode needs the AI turned on and a description of the intent",
+    path: ["aiIntent"],
+  });
 
 const updateAutomationSchema = z.object({
   name: z.string().min(1).max(100).optional(),
@@ -131,6 +138,8 @@ const updateAutomationSchema = z.object({
   reportShareEnabled: z.boolean().optional(),
   aiReplyEnabled: z.boolean().optional(),
   aiWebhookUrlOverride,
+  aiIntentEnabled: z.boolean().optional(),
+  aiIntent,
   // Empty string clears the tracked link; a URL updates/creates it; undefined
   // leaves it unchanged.
   trackedDestinationUrl: z
@@ -432,6 +441,8 @@ export async function POST(request: NextRequest) {
       wholeWordMatch: parsed.data.wholeWordMatch,
       aiReplyEnabled: parsed.data.aiReplyEnabled,
       aiWebhookUrlOverride: parsed.data.aiReplyEnabled ? parsed.data.aiWebhookUrlOverride || null : null,
+      aiIntentEnabled: parsed.data.aiReplyEnabled && parsed.data.aiIntentEnabled,
+      aiIntent: parsed.data.aiIntent || null,
       workspaceId,
       instagramAccountId: instagramAccount.id,
       reportShareSlug: generateReportShareSlug(),
@@ -540,7 +551,22 @@ export async function PATCH(request: NextRequest) {
     automationData.followUpMessage = null;
     automationData.followUpDelayMinutes = 0;
   }
-  if (automationData.aiReplyEnabled === false) automationData.aiWebhookUrlOverride = null;
+  if (automationData.aiReplyEnabled === false) {
+    automationData.aiWebhookUrlOverride = null;
+    automationData.aiIntentEnabled = false;
+  }
+  // Intent mode only works with the campaign AI on and an intent to match.
+  const intentOn = automationData.aiIntentEnabled ?? existing.aiIntentEnabled;
+  if (intentOn) {
+    const aiOn = automationData.aiReplyEnabled ?? existing.aiReplyEnabled;
+    const intentText = automationData.aiIntent === undefined ? existing.aiIntent : automationData.aiIntent;
+    if (!aiOn || !intentText?.trim()) {
+      return NextResponse.json(
+        { success: false, error: "Intent mode needs the AI turned on and a description of the intent" },
+        { status: 400 }
+      );
+    }
+  }
   // Any-post / next-reel campaigns carry no specific post.
   if (automationData.matchAnyPost === true || automationData.pendingNextReel === true) {
     automationData.postId = null;

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { ctx, mockPrisma, mockRequestAiReply, mockRequestBuiltinReply } = vi.hoisted(() => ({
+const { ctx, mockPrisma, mockRequestAiReply, mockRequestBuiltinReply, mockRequestSuggestions } = vi.hoisted(() => ({
   ctx: { value: { workspaceId: "ws_ours", role: "OWNER" } as { workspaceId: string; role: string } | null },
   mockPrisma: {
     instagramAccount: { findMany: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
@@ -8,6 +8,7 @@ const { ctx, mockPrisma, mockRequestAiReply, mockRequestBuiltinReply } = vi.hois
   },
   mockRequestAiReply: vi.fn(),
   mockRequestBuiltinReply: vi.fn(),
+  mockRequestSuggestions: vi.fn(),
 }));
 
 vi.mock("@/app/generated/prisma/client", () => ({ Prisma: { PrismaClientKnownRequestError: class extends Error {} } }));
@@ -29,6 +30,7 @@ vi.mock("@/lib/ai-reply/client", async (importOriginal) => ({
 vi.mock("@/lib/ai-reply/builtin", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ai-reply/builtin")>()),
   requestBuiltinReply: mockRequestBuiltinReply,
+  requestSuggestions: mockRequestSuggestions,
 }));
 
 import { GET, POST, PUT } from "@/app/api/instagram/ai-agent/route";
@@ -300,5 +302,55 @@ describe("built-in engine", () => {
     useAccount({ ...builtinAccount, aiApiKey: null });
     expect((await call("POST", { accountId: "acc_1", action: "test" })).status).toBe(400);
     expect(mockRequestBuiltinReply).not.toHaveBeenCalled();
+  });
+
+  it("POST test previews the campaign's opening DM and intent", async () => {
+    useAccount(builtinAccount);
+    mockRequestBuiltinReply.mockResolvedValue({ kind: "used", dm: "Hola", publicReply: null, openingDm: "¡Sí!" });
+    mockPrisma.automation.findFirst.mockResolvedValue({
+      id: "auto_1",
+      name: "Guía",
+      goal: null,
+      dmMessage: "Aquí está: {link}",
+      publicReplyMessages: [],
+      postUrl: null,
+      openingDmEnabled: true,
+      openingDmMessage: "¿Te lo paso?",
+      openingDmButtonLabel: "Sí",
+      aiIntentEnabled: true,
+      aiIntent: "pregunta por envíos",
+      _count: { trackedLinks: 1 },
+    });
+    await call("POST", { accountId: "acc_1", action: "test", automationId: "auto_1" });
+    expect(mockRequestBuiltinReply.mock.calls[0][0].payload.campaign).toMatchObject({
+      wantsOpeningDm: true,
+      openingDmMessage: "¿Te lo paso?",
+      intent: "pregunta por envíos",
+    });
+  });
+
+  it("POST suggest drafts texts with the account's key and never returns the key", async () => {
+    useAccount(builtinAccount);
+    mockRequestSuggestions.mockResolvedValue({
+      kind: "ok",
+      suggestions: { publicReplies: ["a", "b", "c"], keywords: ["catalogo"], dmMessage: "Hola {link}" },
+    });
+    const draft = { name: "Catálogo", dmMessage: "Aquí va {link}", publicReplyMessages: [], keywords: [] };
+    const response = await call("POST", { accountId: "acc_1", action: "suggest", draft });
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(text).not.toContain("sk-or-old");
+    expect(JSON.parse(text).data.suggestions.publicReplies).toEqual(["a", "b", "c"]);
+    expect(mockRequestSuggestions.mock.calls[0][0]).toMatchObject({ apiKey: "sk-or-old", draft });
+  });
+
+  it("POST suggest needs the built-in engine and a saved key", async () => {
+    useAccount({ ...builtinAccount, aiEngine: "N8N" });
+    const draft = { name: "x", dmMessage: "y", publicReplyMessages: [], keywords: [] };
+    expect((await call("POST", { accountId: "acc_1", action: "suggest", draft })).status).toBe(400);
+    useAccount({ ...builtinAccount, aiApiKey: null });
+    expect((await call("POST", { accountId: "acc_1", action: "suggest", draft })).status).toBe(400);
+    expect((await call("POST", { accountId: "acc_other", action: "suggest", draft })).status).toBe(404);
+    expect(mockRequestSuggestions).not.toHaveBeenCalled();
   });
 });

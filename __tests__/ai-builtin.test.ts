@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { BUILTIN_TIMEOUT_MS, buildPrompt, requestBuiltinReply, PROVIDER_URLS } from "@/lib/ai-reply/builtin";
+import { BUILTIN_TIMEOUT_MS, buildPrompt, requestBuiltinReply, requestSuggestions, PROVIDER_URLS } from "@/lib/ai-reply/builtin";
 import type { AiReplyRequest } from "@/lib/ai-reply/client";
 
 const payload: AiReplyRequest = {
@@ -192,5 +192,45 @@ describe("requestBuiltinReply", () => {
     expect((await call("OPENROUTER", fetchImpl, { apiKey: "" })).kind).toBe("fallback");
     expect((await call("OPENROUTER", fetchImpl, { model: " " })).kind).toBe("fallback");
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});
+
+describe("requestSuggestions", () => {
+  const draft = { name: "Catálogo", dmMessage: "Hola {username}, aquí está: {link}", publicReplyMessages: ["Te escribí"], keywords: ["catalogo"] };
+  function suggest(fetchImpl: ReturnType<typeof vi.fn>) {
+    return requestSuggestions({
+      provider: "OPENROUTER",
+      apiKey: KEY,
+      model: "some-model",
+      instructions: "Vendemos insumos",
+      username: "shop",
+      draft,
+      fetchImpl: fetchImpl as unknown as (url: string, init: RequestInit) => Promise<Response>,
+    });
+  }
+
+  it("returns at most 3 public replies, clean keywords and a DM that keeps {link}", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(openAiAnswer(JSON.stringify({
+      publicReplies: ["Uno", " Dos ", "Tres", "Cuatro", 5, "x".repeat(400)],
+      keywords: ["Precio", "envío, gratis", "", "catálogo"],
+      dmMessage: "Hola {username}, mira el catálogo",
+    })));
+    const result = await suggest(fetchImpl);
+    expect(result).toEqual({
+      kind: "ok",
+      suggestions: {
+        publicReplies: ["Uno", "Dos", "Tres"],
+        keywords: ["precio", "envío", "catálogo"],
+        dmMessage: "Hola {username}, mira el catálogo {link}",
+      },
+    });
+    const body = JSON.parse((fetchImpl.mock.calls[0] as [string, RequestInit])[1].body as string);
+    expect(JSON.stringify(body)).toContain("Vendemos insumos");
+  });
+
+  it("reports an error, without the key, when the model does not answer JSON", async () => {
+    const result = await suggest(vi.fn().mockResolvedValue(openAiAnswer("no sé")));
+    expect(result.kind).toBe("error");
+    expect(JSON.stringify(result)).not.toContain(KEY);
   });
 });

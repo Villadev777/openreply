@@ -166,6 +166,61 @@ async function providerError(response: Response, apiKey: string): Promise<string
   return `provider answered HTTP ${response.status}${detail}`;
 }
 
+/** One provider call that must answer a JSON object. Errors never contain the key. */
+async function askModelForJson({
+  provider,
+  apiKey,
+  model,
+  temperature,
+  prompt,
+  timeoutMs,
+  fetchImpl,
+}: {
+  provider: AiProvider;
+  apiKey: string;
+  model: string;
+  temperature: number;
+  prompt: { system: string; user: string };
+  timeoutMs: number;
+  fetchImpl: FetchImpl;
+}): Promise<{ json: unknown } | { error: string }> {
+  const request = buildRequest(provider, apiKey, model.trim(), temperature, prompt);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchImpl(PROVIDER_URLS[provider], {
+      method: "POST",
+      headers: request.headers,
+      body: request.body,
+      signal: controller.signal,
+      redirect: "error",
+    });
+    if (!response.ok) return { error: await providerError(response, apiKey) };
+
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch {
+      // The provider sends headers first and the body when the model finishes:
+      // an abort while reading it is a timeout, not bad JSON.
+      if (controller.signal.aborted) return { error: `provider timed out after ${timeoutMs} ms` };
+      return { error: "provider response is not valid JSON" };
+    }
+    const text = readText(provider, json);
+    if ("error" in text) return { error: text.error };
+    const parsed = extractJson(text.text);
+    if (parsed === null) return { error: "model did not answer with JSON" };
+    return { json: parsed };
+  } catch (error) {
+    if (controller.signal.aborted) return { error: `provider timed out after ${timeoutMs} ms` };
+    const message = error instanceof Error ? error.message : String(error);
+    return { error: `provider request failed: ${message.split(apiKey).join("[key]")}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function requestBuiltinReply({
   provider,
   apiKey,
@@ -188,39 +243,90 @@ export async function requestBuiltinReply({
   if (!apiKey.trim()) return fallback("no API key saved");
   if (!model.trim()) return fallback("no model chosen");
 
-  const request = buildRequest(provider, apiKey, model.trim(), temperature ?? 0.6, buildPrompt(payload, instructions));
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const answer = await askModelForJson({
+    provider,
+    apiKey,
+    model,
+    temperature: temperature ?? 0.6,
+    prompt: buildPrompt(payload, instructions),
+    timeoutMs,
+    fetchImpl,
+  });
+  if ("error" in answer) return fallback(answer.error);
+  return withLink(parseAiReply(answer.json), payload.hasLinks);
+}
 
-  try {
-    const response = await fetchImpl(PROVIDER_URLS[provider], {
-      method: "POST",
-      headers: request.headers,
-      body: request.body,
-      signal: controller.signal,
-      redirect: "error",
-    });
-    if (!response.ok) return fallback(await providerError(response, apiKey));
+export type CampaignDraft = {
+  name: string;
+  dmMessage: string;
+  publicReplyMessages: string[];
+  keywords: string[];
+};
+export type CampaignSuggestions = {
+  publicReplies: string[];
+  keywords: string[];
+  dmMessage: string | null;
+};
 
-    let json: unknown;
-    try {
-      json = await response.json();
-    } catch {
-      // The provider sends headers first and the body when the model finishes:
-      // an abort while reading it is a timeout, not bad JSON.
-      if (controller.signal.aborted) return fallback(`provider timed out after ${timeoutMs} ms`);
-      return fallback("provider response is not valid JSON");
-    }
-    const text = readText(provider, json);
-    if ("error" in text) return fallback(text.error);
-    const parsed = extractJson(text.text);
-    if (parsed === null) return fallback("model did not answer with JSON");
-    return withLink(parseAiReply(parsed), payload.hasLinks);
-  } catch (error) {
-    if (controller.signal.aborted) return fallback(`provider timed out after ${timeoutMs} ms`);
-    const message = error instanceof Error ? error.message : String(error);
-    return fallback(`provider request failed: ${message.split(apiKey).join("[key]")}`);
-  } finally {
-    clearTimeout(timer);
+const cleanText = (value: unknown, max: number): string | null =>
+  typeof value === "string" && value.trim() && value.trim().length <= max ? value.trim() : null;
+
+/** Drafting help for the campaign editor: nothing here is sent to anyone. */
+export async function requestSuggestions({
+  provider,
+  apiKey,
+  model,
+  instructions,
+  username,
+  draft,
+  timeoutMs = BUILTIN_TIMEOUT_MS,
+  fetchImpl = fetch,
+}: {
+  provider: AiProvider;
+  apiKey: string;
+  model: string;
+  instructions: string | null;
+  username: string;
+  draft: CampaignDraft;
+  timeoutMs?: number;
+  fetchImpl?: FetchImpl;
+}): Promise<{ kind: "ok"; suggestions: CampaignSuggestions } | { kind: "error"; error: string }> {
+  const business = (instructions ?? "").trim().slice(0, AI_INSTRUCTIONS_MAX);
+  const system = [
+    `Ayudas a escribir una campaña de Instagram de la cuenta @${username}: quien comenta una palabra clave recibe un DM con un enlace y una respuesta pública corta.`,
+    business ? `Información e instrucciones del negocio:\n${business}` : "",
+    `Responde SOLO un objeto JSON: {"publicReplies": [3 respuestas públicas distintas, máximo 150 caracteres, sin enlaces], "keywords": [3 a 8 palabras clave sueltas que la gente comentaría], "dmMessage": "versión mejorada del DM, máximo 1000 caracteres; conserva {link} y {username} si estaban"}. Escribe en el idioma del DM.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const user = [
+    `Nombre de la campaña: ${draft.name}`,
+    `DM actual:\n${draft.dmMessage}`,
+    draft.publicReplyMessages.length ? `Respuestas públicas actuales:\n- ${draft.publicReplyMessages.join("\n- ")}` : "",
+    draft.keywords.length ? `Palabras clave actuales: ${draft.keywords.join(", ")}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const answer = await askModelForJson({ provider, apiKey, model, temperature: 0.8, prompt: { system, user }, timeoutMs, fetchImpl });
+  if ("error" in answer) return { kind: "error", error: answer.error };
+  const body = (answer.json ?? {}) as Record<string, unknown>;
+  const list = (value: unknown) => (Array.isArray(value) ? value : []);
+
+  const publicReplies = list(body.publicReplies)
+    .map((v) => cleanText(v, AI_LIMITS.publicReply))
+    .filter((v): v is string => v !== null)
+    .slice(0, 3);
+  const keywords = list(body.keywords)
+    .map((v) => (typeof v === "string" ? v.split(",")[0].trim().toLowerCase().slice(0, 40) : ""))
+    .filter(Boolean)
+    .slice(0, 8);
+  let dmMessage = cleanText(body.dmMessage, AI_LIMITS.dm);
+  if (dmMessage && /\{link\}/i.test(draft.dmMessage) && !/\{link\}/i.test(dmMessage)) {
+    dmMessage = `${dmMessage.slice(0, AI_LIMITS.dm - 7)} {link}`;
   }
+  if (!publicReplies.length && !keywords.length && !dmMessage) {
+    return { kind: "error", error: "model returned no usable suggestions" };
+  }
+  return { kind: "ok", suggestions: { publicReplies, keywords, dmMessage } };
 }
