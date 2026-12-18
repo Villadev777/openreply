@@ -28,6 +28,10 @@ Instead of keywords, a campaign can describe which comments it answers ("asks ab
 
 Incoming DMs still trigger a campaign by its keywords.
 
+### Several campaigns on the same comment
+
+A campaign bound to a specific post wins over "any post" campaigns. When a comment on that post matches its keywords (or it uses any word or AI intent), "any post" campaigns, AI ones included, skip that comment: no AI call, no DM and no public reply from them. When it doesn't match, "any post" campaigns answer as usual. Between campaigns of the same kind, the oldest one sends the comment's single private reply.
+
 ## Built-in AI
 
 1. In **Settings → AI replies**, pick **Built-in AI** on the account.

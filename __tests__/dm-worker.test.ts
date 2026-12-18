@@ -2564,3 +2564,56 @@ describe("DM Worker — AI across the whole campaign (V3)", () => {
     });
   });
 });
+
+describe("DM Worker — a post's own campaign beats 'any post' campaigns", () => {
+  const anyPostAi = {
+    ...mockAutomation,
+    id: "auto_any",
+    name: "Any post AI",
+    postId: null,
+    matchAnyPost: true,
+    matchAnyWord: true,
+    keywords: [],
+    dmMessage: "Generic DM",
+    publicReplyEnabled: true,
+    publicReplyMessages: ["generic public reply"],
+  };
+  const thisPost = {
+    ...mockAutomation,
+    id: "auto_post",
+    name: "This post",
+    postId: "media_101",
+    keywords: ["LINK"],
+    dmMessage: "Post DM",
+  };
+
+  it("only the post's campaign answers when its keywords match", async () => {
+    // The older 'any post' campaign comes first, as findMany orders by creation.
+    mockPrisma.automation.findMany.mockResolvedValue([anyPostAi, thisPost]);
+
+    await getProcessor()(createMockJob());
+
+    expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe("Post DM");
+    const { sendCommentReply } = await import("@/lib/meta/client");
+    expect(sendCommentReply).not.toHaveBeenCalled();
+  });
+
+  it("'any post' campaigns still answer when the post's campaign does not match", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([anyPostAi, thisPost]);
+    mockMatchKeywords.mockReturnValue({ matched: false, matchedKeyword: null });
+
+    await getProcessor()(createMockJob({ ...mockJobData, commentText: "qué lindo!" }));
+
+    expect(mockSendPrivateReply).toHaveBeenCalledTimes(1);
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe("Generic DM");
+  });
+
+  it("a campaign of another post does not silence 'any post' campaigns", async () => {
+    mockPrisma.automation.findMany.mockResolvedValue([anyPostAi, { ...thisPost, postId: "media_other" }]);
+
+    await getProcessor()(createMockJob());
+
+    expect(mockSendPrivateReply.mock.calls[0][3]).toBe("Generic DM");
+  });
+});

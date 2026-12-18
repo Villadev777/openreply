@@ -566,7 +566,21 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   // holds its slot. Public replies still go out for the remaining campaigns.
   let dmDeferred = false;
 
+  // A campaign bound to this very post takes priority: when it wants this
+  // comment (keyword hit, any word, or AI intent), "any post" campaigns stay out
+  // of it entirely, so the comment gets one answer and no second public reply.
+  const postIds = new Set([mediaId, originalMediaId].filter(Boolean));
+  const postCampaignWantsIt = automations.some(
+    (a) =>
+      !a.matchAnyPost &&
+      a.postId !== null &&
+      postIds.has(a.postId) &&
+      (a.matchAnyWord || isIntentMode(a) || matchKeywords(commentText, a.keywords, a.wholeWordMatch).matched)
+  );
+
   for (const automation of automations) {
+    if (postCampaignWantsIt && automation.matchAnyPost) continue;
+
     // "Any word" campaigns fire on every comment; otherwise require a keyword hit.
     // In intent mode the AI decides, and the keywords (never "any word") are only
     // the fallback: an AI failure must not turn into a reply to every comment.
