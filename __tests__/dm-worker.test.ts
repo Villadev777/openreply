@@ -2364,3 +2364,203 @@ describe("DM Worker — AI text on the button-tap reveal", () => {
     );
   });
 });
+
+describe("DM Worker — AI across the whole campaign (V3)", () => {
+  const account = {
+    ...mockAutomation.instagramAccount,
+    username: "shop",
+    aiAgentEnabled: true,
+    aiAgentWebhookUrl: "https://n8n.example.com/webhook/client-a",
+    aiAgentSecret: "encrypted_secret",
+  };
+  const base = {
+    ...mockAutomation,
+    name: "Guide",
+    goal: null,
+    postUrl: null,
+    aiReplyEnabled: true,
+    aiWebhookUrlOverride: null,
+    aiIntentEnabled: false,
+    aiIntent: null,
+    instagramAccount: account,
+  };
+  const fetchMock = vi.fn();
+  const redisIncr = vi.fn();
+
+  beforeEach(() => {
+    fetchMock.mockReset();
+    redisIncr.mockReset().mockResolvedValue(1);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.mocked(getRedisConnection).mockReturnValue({ incr: redisIncr, expire: vi.fn() } as never);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function agentAnswers(body: unknown) {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
+    );
+  }
+  const sentToAgent = () => JSON.parse((fetchMock.mock.calls[0] as [string, RequestInit])[1].body as string);
+  const anythingSent = () =>
+    [mockSendPrivateReply, mockSendPrivateReplyWithButton, mockSendPrivateReplyWithLinkButton, mockSendDirectMessage,
+      mockSendDirectMessageWithLinkButton, mockSendDirectMessageWithButton].some((m) => m.mock.calls.length > 0);
+  const logData = () => mockPrisma.dmLog.update.mock.calls.map((c) => (c[0] as { data: Record<string, unknown> }).data);
+
+  describe("opening DM", () => {
+    const withOpening = { ...base, openingDmEnabled: true, openingDmMessage: "¿Quieres el link?", openingDmButtonLabel: "Send it" };
+
+    it("sends the AI's opening DM before the button and stores it", async () => {
+      mockPrisma.automation.findMany.mockResolvedValue([withOpening]);
+      agentAnswers({ openingDm: "¡Sí enviamos a todo el país! Pulsa abajo", dm: "Aquí va" });
+
+      await getProcessor()(createMockJob());
+
+      expect(sentToAgent().campaign).toMatchObject({ wantsOpeningDm: true, openingDmMessage: "¿Quieres el link?" });
+      expect(mockSendPrivateReplyWithButton.mock.calls[0][3]).toBe("¡Sí enviamos a todo el país! Pulsa abajo");
+      expect(mockSendPrivateReplyWithButton.mock.calls[0][4]).toBe("Send it");
+      expect(logData()).toContainEqual(expect.objectContaining({ aiOpeningDmText: "¡Sí enviamos a todo el país! Pulsa abajo" }));
+    });
+
+    it("keeps the fixed opening DM when the AI does not write one", async () => {
+      mockPrisma.automation.findMany.mockResolvedValue([withOpening]);
+      agentAnswers({ dm: "Aquí va" });
+
+      await getProcessor()(createMockJob());
+
+      expect(mockSendPrivateReplyWithButton.mock.calls[0][3]).toBe("¿Quieres el link?");
+    });
+
+    it("does not ask for an opening DM when the campaign has none", async () => {
+      mockPrisma.automation.findMany.mockResolvedValue([base]);
+      agentAnswers({ dm: "Hola" });
+
+      await getProcessor()(createMockJob());
+
+      expect(sentToAgent().campaign.wantsOpeningDm).toBe(false);
+    });
+  });
+
+  describe("intent mode", () => {
+    const intent = { ...base, aiIntentEnabled: true, aiIntent: "pregunta por envíos" };
+    const offKeyword = () => createMockJob({ ...mockJobData, commentText: "¿hacen envíos a Arequipa?" });
+
+    beforeEach(() => {
+      mockPrisma.automation.findMany.mockResolvedValue([intent]);
+      mockMatchKeywords.mockReturnValue({ matched: false, matchedKeyword: null });
+    });
+
+    it("replies to a comment without keywords when the AI sees the intent", async () => {
+      agentAnswers({ dm: "Sí, enviamos a Arequipa" });
+
+      await getProcessor()(offKeyword());
+
+      expect(sentToAgent().campaign.intent).toBe("pregunta por envíos");
+      expect(mockSendPrivateReply.mock.calls[0][3]).toBe("Sí, enviamos a Arequipa");
+    });
+
+    it("sends nothing when the AI says the comment is off-intent", async () => {
+      agentAnswers({ skip: true, reason: "no encaja" });
+
+      await getProcessor()(offKeyword());
+
+      expect(anythingSent()).toBe(false);
+      expect(logData()).toContainEqual(expect.objectContaining({ status: "SKIPPED_AI" }));
+    });
+
+    it("never sends the fixed text to a keyword-less comment when the AI fails", async () => {
+      fetchMock.mockRejectedValue(new Error("ECONNREFUSED"));
+
+      await getProcessor()(offKeyword());
+
+      expect(anythingSent()).toBe(false);
+      expect(logData()).toContainEqual(expect.objectContaining({ status: "SKIPPED_AI", aiStatus: "FALLBACK" }));
+    });
+
+    it("falls back to the keywords when the AI fails", async () => {
+      fetchMock.mockRejectedValue(new Error("ECONNREFUSED"));
+      mockMatchKeywords.mockReturnValue({ matched: true, matchedKeyword: "LINK" });
+
+      await getProcessor()(createMockJob());
+
+      expect(mockSendPrivateReply.mock.calls[0][3]).toContain("Hey commenter_user!");
+    });
+
+    it("does not ask the AI about emoji-only or very short comments", async () => {
+      await getProcessor()(createMockJob({ ...mockJobData, commentText: "🔥🔥 ok" }));
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(anythingSent()).toBe(false);
+    });
+
+    it("stops asking the AI past the hourly cap and uses the keywords instead", async () => {
+      redisIncr.mockResolvedValue(201);
+
+      await getProcessor()(offKeyword());
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(anythingSent()).toBe(false);
+    });
+
+    it("ignores 'any word' when falling back, so a failure never replies to everything", async () => {
+      mockPrisma.automation.findMany.mockResolvedValue([{ ...intent, matchAnyWord: true }]);
+      fetchMock.mockRejectedValue(new Error("ECONNREFUSED"));
+
+      await getProcessor()(offKeyword());
+
+      expect(anythingSent()).toBe(false);
+    });
+  });
+
+  describe("DMs that trigger the campaign", () => {
+    const dmCampaign = { ...base, dmTriggerEnabled: true, requireFollow: false, followPromptMessage: null, followPromptButtonLabel: null };
+    const messageJob = () => ({
+      name: "process-message",
+      data: { instagramAccountId: "ig_456", messageId: "mid_abc", messageText: "¿tienen catálogo?", senderId: "commenter_999" },
+      id: "message_job_001",
+      attemptsMade: 0,
+    });
+
+    beforeEach(() => {
+      mockPrisma.automation.findMany.mockResolvedValue([dmCampaign]);
+    });
+
+    it("answers the DM with the AI's text", async () => {
+      agentAnswers({ dm: "¡Hola {username}! Aquí el catálogo" });
+
+      await getProcessor()(messageJob());
+
+      expect(sentToAgent()).toMatchObject({ event: "dm", comment: { text: "¿tienen catálogo?" } });
+      expect(JSON.stringify(mockSendDirectMessage.mock.calls)).toContain("Aquí el catálogo");
+      expect(mockPrisma.dmLog.upsert).toHaveBeenCalledWith(
+        expect.objectContaining({ update: expect.objectContaining({ aiStatus: "USED", aiDmText: "¡Hola {username}! Aquí el catálogo" }) })
+      );
+    });
+
+    it("keeps the fixed text when the AI fails", async () => {
+      fetchMock.mockRejectedValue(new Error("ECONNREFUSED"));
+
+      await getProcessor()(messageJob());
+
+      expect(JSON.stringify(mockSendDirectMessage.mock.calls)).toContain("Here is the link");
+    });
+
+    it("sends nothing when the AI says skip", async () => {
+      agentAnswers({ skip: true, reason: "spam" });
+
+      await getProcessor()(messageJob());
+
+      expect(anythingSent()).toBe(false);
+    });
+
+    it("reuses the stored text on a retry", async () => {
+      mockPrisma.dmLog.findUnique.mockResolvedValue({ status: "FAILED", aiStatus: "USED", aiDmText: "Guardado" });
+
+      await getProcessor()(messageJob());
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(JSON.stringify(mockSendDirectMessage.mock.calls)).toContain("Guardado");
+    });
+  });
+});

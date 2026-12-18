@@ -398,6 +398,7 @@ type AiCapableAutomation = {
   postUrl: string | null;
   dmMessage: string;
   publicReplyMessages: string[];
+  openingDmMessage: string | null;
   aiReplyEnabled: boolean;
   aiWebhookUrlOverride: string | null;
   trackedLinks: unknown[];
@@ -416,9 +417,42 @@ type AiCapableAutomation = {
   };
 };
 
+const INTENT_HOURLY_CAP = 200;
+
+/** "AI decides by intent": the AI chooses which comments to answer; keywords are only the fallback. */
+function isIntentMode(a: { aiReplyEnabled: boolean; aiIntentEnabled: boolean; aiIntent: string | null }): boolean {
+  return a.aiReplyEnabled && a.aiIntentEnabled && Boolean(a.aiIntent?.trim());
+}
+
+/** Comments with fewer than 3 letters (emoji-only, "ok") are not worth an AI call. */
+function worthAskingIntent(text: string): boolean {
+  return (text.match(/\p{L}/gu) ?? []).length >= 3;
+}
+
+/** Counts one intent question for this campaign in the current hour; false past the cap. */
+async function underIntentCap(automationId: string): Promise<boolean> {
+  const key = `ai-intent:${automationId}:${Math.floor(Date.now() / 3_600_000)}`;
+  try {
+    const redis = getRedisConnection();
+    const count = await redis.incr(key);
+    if (count === 1) await redis.expire(key, 3600);
+    return count <= INTENT_HOURLY_CAP;
+  } catch {
+    // ponytail: Redis down → ask anyway; the cap only limits cost, never safety.
+    return true;
+  }
+}
+
+function wantsOpeningDm(a: { openingDmEnabled: boolean; openingDmMessage: string | null; openingDmButtonLabel: string | null }): boolean {
+  return a.openingDmEnabled && Boolean(a.openingDmMessage) && Boolean(a.openingDmButtonLabel);
+}
+
 /** null when the campaign has no AI agent; otherwise the agent's answer (never throws). */
 async function askAgentForCommentReply({
   automation,
+  event = "comment",
+  wantsOpeningDm = false,
+  intent = null,
   commentId,
   commentText,
   commenterId,
@@ -433,15 +467,21 @@ async function askAgentForCommentReply({
   commenterName: string | null | undefined;
   mediaId: string | null | undefined;
   matchedKeyword: string | null;
+  event?: "comment" | "dm";
+  wantsOpeningDm?: boolean;
+  intent?: string | null;
 }): Promise<AiReplyResult | null> {
   const payload = {
-    event: "comment" as const,
+    event,
     campaign: {
       id: automation.id,
       name: automation.name,
       goal: automation.goal,
       dmMessage: automation.dmMessage,
       publicReplyMessages: automation.publicReplyMessages,
+      wantsOpeningDm,
+      openingDmMessage: wantsOpeningDm ? automation.openingDmMessage : null,
+      intent,
     },
     comment: { id: commentId, text: commentText, matchedKeyword },
     commenter: { id: commenterId, username: commenterName ?? null },
@@ -528,7 +568,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
 
   for (const automation of automations) {
     // "Any word" campaigns fire on every comment; otherwise require a keyword hit.
-    const matchResult = automation.matchAnyWord
+    // In intent mode the AI decides, and the keywords (never "any word") are only
+    // the fallback: an AI failure must not turn into a reply to every comment.
+    const intentMode = isIntentMode(automation);
+    const matchResult = automation.matchAnyWord && !intentMode
       ? { matched: true, matchedKeyword: null }
       : matchKeywords(
           commentText,
@@ -536,7 +579,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           automation.wholeWordMatch
         );
 
-    if (!matchResult.matched) {
+    if (!intentMode && !matchResult.matched) {
       continue;
     }
 
@@ -567,6 +610,17 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // limit) must still come back so the public reply can be retried.
     if (existingLog?.status === "SKIPPED_PLAN_LIMIT") continue;
     if (existingLog?.status === "SKIPPED_AI") continue;
+
+    // Intent mode asks the AI only for real text and within the hourly cap;
+    // otherwise the campaign behaves as a plain keyword campaign with fixed texts.
+    let askAi = true;
+    if (intentMode && !existingLog?.aiStatus) {
+      const intentAsk = worthAskingIntent(commentText) && await underIntentCap(automation.id);
+      if (!intentAsk) {
+        if (!matchResult.matched) continue;
+        askAi = false;
+      }
+    }
     if (
       !needsDm &&
       (alreadyPublicReplied || existingLog?.publicReplyDeliveryUnconfirmed || !automation.publicReplyEnabled)
@@ -654,9 +708,12 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // calls the agent twice. Any agent failure falls back to the fixed texts.
     let aiDm: string | null = existingLog?.aiDmText ?? null;
     let aiPublicReply: string | null = existingLog?.aiPublicReplyText ?? null;
-    if (!existingLog?.aiStatus) {
+    let aiOpeningDm: string | null = existingLog?.aiOpeningDmText ?? null;
+    if (askAi && !existingLog?.aiStatus) {
       const ai = await askAgentForCommentReply({
         automation,
+        wantsOpeningDm: wantsOpeningDm(automation),
+        intent: intentMode ? automation.aiIntent : null,
         commentId,
         commentText,
         commenterId,
@@ -664,8 +721,17 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         mediaId,
         matchedKeyword: matchResult.matchedKeyword,
       });
+      const where = { automationId_commentId: { automationId: automation.id, commentId } };
+      // Intent mode without a keyword: only the AI may say yes. No answer → no reply.
+      if (intentMode && !matchResult.matched && ai?.kind !== "used" && ai?.kind !== "skip") {
+        const error = ai ? ai.error : "AI is not set up for this account";
+        await prisma.dmLog.update({
+          where,
+          data: { status: "SKIPPED_AI", aiStatus: "FALLBACK", aiError: error, errorMessage: `AI failed and the comment has no keyword: ${error}` },
+        });
+        continue;
+      }
       if (ai) {
-        const where = { automationId_commentId: { automationId: automation.id, commentId } };
         if (ai.kind === "skip") {
           await prisma.dmLog.update({
             where,
@@ -676,9 +742,10 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         if (ai.kind === "used") {
           aiDm = ai.dm;
           aiPublicReply = ai.publicReply;
+          aiOpeningDm = ai.openingDm ?? null;
           await prisma.dmLog.update({
             where,
-            data: { aiStatus: "USED", aiDmText: ai.dm, aiPublicReplyText: ai.publicReply, aiError: null },
+            data: { aiStatus: "USED", aiDmText: ai.dm, aiPublicReplyText: ai.publicReply, aiOpeningDmText: aiOpeningDm, aiError: null },
           });
         } else {
           await prisma.dmLog.update({ where, data: { aiStatus: "FALLBACK", aiError: ai.error } });
@@ -835,10 +902,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // With an opening DM, the private reply is a button message; tapping it
     // fires a postback that delivers the reveal (see processPostback). Without
     // one, we send the reveal text directly as today.
-    const useOpeningDm =
-      automation.openingDmEnabled &&
-      Boolean(automation.openingDmMessage) &&
-      Boolean(automation.openingDmButtonLabel);
+    const useOpeningDm = wantsOpeningDm(automation);
 
     // Follow-gating: the link is revealed only after a follow. When an opening
     // DM is enabled it comes FIRST, and its button routes into the follow check
@@ -874,7 +938,8 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     try {
       if (useOpeningDm) {
         const openingText = renderMessageWithTracking({
-          message: automation.openingDmMessage as string,
+          // The link goes after the button, never in the opening DM.
+          message: aiOpeningDm?.replace(/\{link\}/gi, "").trim() || (automation.openingDmMessage as string),
           commenterName,
           trackedLinks: [],
         });
@@ -1646,6 +1711,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
     if (
       existingLog?.status === "SENT" ||
       existingLog?.status === "SKIPPED_PLAN_LIMIT" ||
+      existingLog?.status === "SKIPPED_AI" ||
       existingLog?.dmDeliveryUnconfirmed
     ) {
       continue;
@@ -1717,6 +1783,36 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       recipientId: senderId,
     });
 
+    // AI reply to the DM: asked once per message and stored, so a retry reuses
+    // the same text. Any failure keeps the fixed text.
+    let aiDmText: string | null = existingLog?.aiDmText ?? null;
+    if (!existingLog?.aiStatus) {
+      const ai = await askAgentForCommentReply({
+        automation,
+        event: "dm",
+        commentId: dedupeId,
+        commentText: messageText,
+        commenterId: senderId,
+        commenterName,
+        mediaId: null,
+        matchedKeyword: matchResult.matchedKeyword,
+      });
+      if (ai) {
+        const where = { automationId_commentId: { automationId: automation.id, commentId: dedupeId } };
+        if (ai.kind === "skip") {
+          const data = { status: "SKIPPED_AI" as const, aiStatus: "SKIPPED" as const, errorMessage: ai.reason };
+          await prisma.dmLog.upsert({ where, create: { ...logBase, commenterName, ...data }, update: data });
+          continue;
+        }
+        const data =
+          ai.kind === "used"
+            ? { aiStatus: "USED" as const, aiDmText: ai.dm, aiError: null }
+            : { aiStatus: "FALLBACK" as const, aiError: ai.error };
+        await prisma.dmLog.upsert({ where, create: { ...logBase, commenterName, status: "PENDING", ...data }, update: data });
+        if (ai.kind === "used") aiDmText = ai.dm;
+      }
+    }
+
     // Follow gate: anyone not confirmed as a follower gets the prompt instead of
     // the link, with the same `followcheck:` button that re-verifies on tap.
     // `null` (unverifiable) prompts too — this is first contact, exactly like a
@@ -1777,7 +1873,7 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
       } else {
         await sendRevealDirectMessage({
           accessToken: accessToken,
-          automation: automation,
+          automation: aiDmText ? { ...automation, dmMessage: aiDmText } : automation,
           userId: senderId,
           commenterName: commenterName,
           context: "message trigger",
